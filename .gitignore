@@ -7,3 +7,6 @@
 
 sourcemap.json
 /src/Packages
+# DataState dependencies (forest install) and local link state
+/DataState/src/Packages
+/DataState/.forest

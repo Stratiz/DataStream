@@ -1,6 +1,6 @@
 --!strict
 -- Valid usage: luau-analyze must report no type errors here.
-local DataState = require("./Types")
+local DataState = require("./DataState")
 
 type Item = { Id: number, Durability: number }
 type UI = {
@@ -15,10 +15,15 @@ type UI = {
 type Tree = { Name: string, Children: { Tree } }
 
 local initial: UI = {
-	MenuOpen = false, Tab = "Shop", Coins = 0, Inventory = {},
-	ByName = {}, Nested = { Deep = { Value = 1 } }, Optional = nil,
+	MenuOpen = false,
+	Tab = "Shop",
+	Coins = 0,
+	Inventory = {},
+	ByName = {},
+	Nested = { Deep = { Value = 1 } },
+	Optional = nil,
 }
-local ui: DataState.State<UI> = DataState.new(initial)
+local ui: DataState.State<UI> = DataState.new(initial, { Name = "UI" })
 
 -- reads
 local _open: boolean = ui.MenuOpen:Read()
@@ -68,8 +73,13 @@ ui.ByName:ChildAdded(function(key, value)
 	local _k: string = key
 	local _v: Item = value
 end)
-local connection = ui.Tab:Changed(function() end)
+local connection: DataState.Connection = ui.Tab:Changed(function() end)
 connection:Disconnect()
+
+-- handles below the root can be annotated
+local coins: DataState.Node<number> = ui.Coins
+coins += 1
+local _coinValue: number = coins:Read()
 
 -- self-referencing data types
 local treeInitial: Tree = { Name = "root", Children = {} }
@@ -82,9 +92,27 @@ loose.Toasts:Insert({ Text = "hi" })
 loose.Board["123"] = 5
 loose.Anything.Goes = true
 
--- read-only variant (DataStream client mirrors) still reads and listens
-local mirror: DataState.ReadOnlyState<UI> = DataState.readOnly(initial)
+-- read-only states and the controller
+local mirror: DataState.ReadOnlyState<UI>, controller = DataState.new(initial, { ReadOnly = true })
 local _mirroredCoins: number = mirror.Coins:Read()
 mirror.Inventory[1].Durability:Changed(function() end)
+controller:Set({ "Coins" }, 5)
+controller:Insert({ "Inventory" }, { Id = 3, Durability = 1 })
+controller:Insert({ "Inventory" }, 1, { Id = 4, Durability = 1 })
+controller:Remove({ "Inventory" })
+local _got: any = controller:Get({ "Coins" })
+
+-- options
+local _hooked = DataState.new({}, {
+	OnWrite = function(change: DataState.Change)
+		local _op: "Set" | "Insert" | "Remove" = change.Op
+	end,
+	RootMethods = {
+		Ping = function(_self) end,
+	},
+})
+
+-- the root can be destroyed
+ui:Destroy()
 
 return nil

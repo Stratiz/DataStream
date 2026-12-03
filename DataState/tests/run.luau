@@ -1,0 +1,1203 @@
+--!nocheck
+--[[
+    DataState tests, run with Lune (pinned in the repository's aftman.toml):
+
+        lune run DataState/tests/run.luau                 from the repository root
+        lune run tests/run.luau                           from DataState/
+        lune run tests/run.luau seeds=500                 more fuzzing (default 100)
+        lune run tests/run.luau only=Insert               tests whose name contains the text
+        lune run tests/run.luau seed=7 steps=50 trace     one fuzz seed, printing each step
+
+    src/ is mounted as a ModuleScript tree with the same layout Roblox sees.
+    stratiz/Signal comes from src/Packages when it's installed (forest install),
+    otherwise from the copy of 1.0.0 in tests/packages.
+]]
+
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local process = require("@lune/process")
+local task = require("@lune/task")
+
+local OPTIONS = {}
+for _, arg in process.args do
+	local key, value = string.match(arg, "^(%w+)=(.*)$")
+	if key then
+		OPTIONS[key] = value
+	else
+		OPTIONS[arg] = true
+	end
+end
+
+-- The repository root has DataStream's own src/, so look for a DataState file.
+local ROOT = if fs.isFile("DataState/src/Listeners.luau") then "DataState"
+	elseif fs.isFile("src/Listeners.luau") then "."
+	else nil
+assert(ROOT, "run from the repository root or from DataState/")
+
+------------------------------------------------------------------ module tree
+
+local ListenerErrors = {}
+
+-- Listener threads are spawned through this, so an error in one is recorded
+-- instead of ending the run (Roblox reports it and carries on).
+local TestTask = setmetatable({
+	spawn = function(callback, ...)
+		if type(callback) ~= "function" then
+			return task.spawn(callback, ...)
+		end
+		return task.spawn(function(...)
+			local ok, err = pcall(callback, ...)
+			if not ok then
+				table.insert(ListenerErrors, err)
+			end
+		end, ...)
+	end,
+}, { __index = task })
+
+local InstanceMethods = {}
+local InstanceMeta = {
+	__index = function(self, key)
+		local method = InstanceMethods[key]
+		if method then
+			return method
+		end
+		local child = rawget(self, "_children")[key]
+		if child then
+			return child
+		end
+		error(string.format("%s is not a valid member of %s", tostring(key), rawget(self, "Name")), 2)
+	end,
+	__tostring = function(self)
+		return rawget(self, "Name")
+	end,
+}
+
+function InstanceMethods.WaitForChild(self, name)
+	return rawget(self, "_children")[name] or error("WaitForChild would wait forever for " .. self.Name .. "." .. name)
+end
+
+function InstanceMethods.FindFirstChild(self, name)
+	return rawget(self, "_children")[name]
+end
+
+local function NewInstance(name, parent, source, debugName)
+	local instance = setmetatable({
+		Name = name,
+		Parent = parent,
+		_children = {},
+		_source = source,
+		_debugName = debugName,
+	}, InstanceMeta)
+	if parent then
+		rawget(parent, "_children")[name] = instance
+	end
+	return instance
+end
+
+local function IsCode(file)
+	return string.match(file, "%.luau?$") ~= nil
+end
+
+-- A folder with init.luau / init.lua becomes a ModuleScript named after the
+-- folder, other code files become child ModuleScripts, folders recurse.
+local function Mount(directory, name, parent)
+	local entries = fs.readDir(directory)
+	local initFile = nil
+	for _, entry in entries do
+		if entry == "init.luau" or entry == "init.lua" then
+			initFile = entry
+		end
+	end
+
+	local instance = if initFile
+		then NewInstance(name, parent, fs.readFile(directory .. "/" .. initFile), directory .. "/" .. initFile)
+		else NewInstance(name, parent)
+
+	for _, entry in entries do
+		local path = directory .. "/" .. entry
+		if entry == initFile then
+			continue
+		elseif fs.isDir(path) then
+			Mount(path, entry, instance)
+		elseif IsCode(entry) then
+			NewInstance(string.gsub(entry, "%.luau?$", ""), instance, fs.readFile(path), path)
+		end
+	end
+	return instance
+end
+
+local ModuleCache = {}
+
+local function Require(module)
+	local cached = ModuleCache[module]
+	if cached then
+		return cached.Value
+	end
+	local source = rawget(module, "_source")
+	assert(source, "require expects a ModuleScript, got " .. tostring(module))
+
+	local chunk = luau.load(source, {
+		debugName = rawget(module, "_debugName"),
+		environment = {
+			script = module,
+			require = Require,
+			task = TestTask,
+		},
+	})
+	local value = chunk()
+	ModuleCache[module] = { Value = value }
+	return value
+end
+
+local Package = Mount(ROOT .. "/src", "DataState", nil)
+
+-- Types.luau only declares types (it returns {}), and the Luau inside Lune 0.8.9
+-- predates type functions, so it's loaded as an empty module here.
+-- tests/types/check.luau checks the real file with luau-analyze.
+rawset(Package.Types, "_source", "return {}")
+if not Package:FindFirstChild("Packages") then
+	local packages = NewInstance("Packages", Package)
+	Mount(ROOT .. "/tests/packages/Signal", "Signal", packages)
+end
+
+local DataState = Require(Package)
+local Node = Require(Package.Node)
+local Listeners = Require(Package.Listeners)
+
+------------------------------------------------------------------ framework
+
+local results = { passed = 0, failed = 0 }
+
+local function test(name, fn)
+	if OPTIONS.only and not string.find(name, OPTIONS.only, 1, true) then
+		return
+	end
+	table.clear(ListenerErrors)
+	local ok, err = xpcall(fn, debug.traceback)
+	if ok and #ListenerErrors > 0 then
+		ok, err = false, "listener errored: " .. tostring(ListenerErrors[1])
+	end
+	if ok then
+		results.passed += 1
+		print("PASS  " .. name)
+	else
+		results.failed += 1
+		print("FAIL  " .. name .. "\n      " .. string.gsub(tostring(err), "\n", "\n      "))
+	end
+end
+
+local function check(condition, message)
+	if not condition then
+		error(message or "check failed", 2)
+	end
+end
+
+local function deepEqual(a, b)
+	if a == b then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	for key, value in a do
+		if not deepEqual(value, b[key]) then
+			return false
+		end
+	end
+	for key in b do
+		if a[key] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+local function show(value, depth)
+	depth = depth or 0
+	if type(value) == "string" then
+		return string.format("%q", value)
+	elseif type(value) ~= "table" or depth > 3 then
+		return tostring(value)
+	end
+	local keys = {}
+	for key in value do
+		table.insert(keys, key)
+	end
+	table.sort(keys, function(x, y)
+		return tostring(x) < tostring(y)
+	end)
+	local parts = {}
+	for _, key in keys do
+		table.insert(parts, tostring(key) .. "=" .. show(value[key], depth + 1))
+	end
+	return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+local function expectError(fn, pattern)
+	local ok, err = pcall(fn)
+	check(not ok, "expected an error matching '" .. pattern .. "'")
+	check(string.find(tostring(err), pattern, 1, true) ~= nil,
+		"expected an error containing '" .. pattern .. "', got: " .. tostring(err))
+end
+
+-- Records every event of the given kinds at a handle into log.
+local function listen(log, node, label, events)
+	local connections = {}
+	for _, event in events or { "Changed", "ChildAdded", "ChildRemoved" } do
+		table.insert(connections, node[event](node, function(a, b)
+			table.insert(log, { Label = label, Event = event, A = a, B = b })
+		end))
+	end
+	return connections
+end
+
+local function describeLog(log)
+	local lines = {}
+	for _, entry in log do
+		table.insert(lines, string.format("%s %s(%s, %s)", entry.Label, entry.Event, show(entry.A), show(entry.B)))
+	end
+	return table.concat(lines, "\n        ")
+end
+
+local function newPart(name)
+	local part = newproxy(true)
+	getmetatable(part).__tostring = function()
+		return name
+	end
+	return part
+end
+
+------------------------------------------------------------------ reads and writes
+
+test("reads are frozen all the way down, the root included", function()
+	local ui = DataState.new({ A = { B = { C = 1 } }, List = { { X = 1 } } })
+	local root = ui:Read()
+	check(table.isfrozen(root) and table.isfrozen(root.A) and table.isfrozen(root.A.B), "nested tables should be frozen")
+	check(table.isfrozen(root.List[1]), "array elements should be frozen")
+	check(rawequal(ui:Read(), ui:Read()), "reading the root should not copy it")
+	check(not pcall(function()
+		root.A.B.C = 2
+	end), "modifying a read value should error")
+end)
+
+test("writes copy the caller's table and leave it unfrozen", function()
+	local initial = { Settings = { Volume = 1 } }
+	local ui = DataState.new(initial)
+	check(not table.isfrozen(initial) and not table.isfrozen(initial.Settings), "initial should stay mutable")
+	initial.Settings.Volume = 99
+	check(ui.Settings.Volume:Read() == 1, "the state must not see later changes to initial")
+
+	local value = { Level = 3 }
+	ui.Stats = value
+	value.Level = 4
+	check(ui.Stats.Level:Read() == 3, "the state must not see later changes to a written table")
+end)
+
+test("a value read earlier never changes", function()
+	local ui = DataState.new({ Round = { Number = 1, Teams = { Red = 0 } } })
+	local before = ui:Read()
+	local round = ui.Round:Read()
+	ui.Round.Number = 2
+	ui.Round.Teams.Red = 5
+	check(before.Round.Number == 1 and round.Teams.Red == 0, "old reads changed")
+	check(ui.Round.Number:Read() == 2 and ui.Round.Teams.Red:Read() == 5, "new values missing")
+	check(rawequal(before, before) and not rawequal(before, ui:Read()), "root should be a new table after a write")
+end)
+
+test("writing a value read from a state stores it without copying", function()
+	local ui = DataState.new({ Draft = { Name = "a", Tags = { "x" } }, Saved = {} })
+	local draft = ui.Draft:Read()
+	ui.Saved = draft
+	check(rawequal(ui.Saved:Read(), draft), "read values should be shared, not copied")
+
+	local other = DataState.new({})
+	other.Copy = draft
+	check(rawequal(other.Copy:Read(), draft), "sharing works across states too")
+end)
+
+test("Write, = and the root", function()
+	local ui = DataState.new({ A = 1 })
+	ui.A:Write(2)
+	check(ui.A:Read() == 2)
+	ui.B = { C = true }
+	check(ui.B.C:Read() == true)
+	ui:Write({ Z = 1 })
+	check(deepEqual(ui:Read(), { Z = 1 }), "root write should replace everything")
+	expectError(function()
+		ui:Write(5)
+	end, "the root must be a table")
+	ui.Z = nil
+	check(next(ui:Read()) == nil, "nil write should delete the key")
+end)
+
+test("writing under a missing parent errors and changes nothing", function()
+	local log = {}
+	local ui = DataState.new({ A = {} }, { Name = "UI" })
+	listen(log, ui, "root")
+	local before = ui:Read()
+	expectError(function()
+		ui.Missing.X = 1
+	end, "can't write DataState(UI).Missing.X: DataState(UI).Missing is nil")
+	expectError(function()
+		ui.A.B.C = 1
+	end, "can't write DataState(UI).A.B.C: DataState(UI).A.B is nil")
+	check(rawequal(ui:Read(), before), "state changed")
+	check(#log == 0, "events fired:\n        " .. describeLog(log))
+end)
+
+test("indexing through nil or a non-table errors", function()
+	local ui = DataState.new({ Tab = "Shop", Count = 1 }, { Name = "UI" })
+	expectError(function()
+		return ui.Tab.Foo
+	end, "DataState(UI).Tab: attempt to index a string value with 'Foo'")
+	expectError(function()
+		return ui.Nope.Foo
+	end, "attempt to index a nil value")
+	check(ui.Nope:Read() == nil, "reading a missing key should give nil")
+	expectError(function()
+		return ui[nil]
+	end, "attempt to index with nil")
+end)
+
+test("arithmetic on number handles", function()
+	local ui = DataState.new({ N = 10, S = "x", Other = 3 })
+	ui.N += 5
+	ui.N -= 1
+	ui.N *= 2
+	ui.N /= 4
+	check(ui.N:Read() == 7, "expected 7, got " .. tostring(ui.N:Read()))
+	check(20 - ui.N == 13, "handle on the right")
+	check(ui.N + ui.Other == 10, "handle with handle")
+	expectError(function()
+		ui.S += 1
+	end, "attempt to perform arithmetic (+) on a string value")
+end)
+
+test("Insert and Remove", function()
+	local ui = DataState.new({ List = { "a", "b" } }, { Name = "UI" })
+	ui.List:Insert("c")
+	ui.List:Insert(1, "z")
+	check(deepEqual(ui.List:Read(), { "z", "a", "b", "c" }), "got " .. show(ui.List:Read()))
+	check(ui.List:Remove() == "c", "Remove() should return the last element")
+	check(ui.List:Remove(1) == "z", "Remove(1) should return the first element")
+	check(deepEqual(ui.List:Read(), { "a", "b" }), "got " .. show(ui.List:Read()))
+	check(table.isfrozen(ui.List:Read()), "arrays stay frozen")
+
+	expectError(function()
+		ui.List:Insert(5, "x")
+	end, "position must be a whole number from 1 to 3")
+	expectError(function()
+		ui.List:Insert(1.5, "x")
+	end, "position must be a whole number")
+	expectError(function()
+		ui.List:Remove(3)
+	end, "position must be a whole number from 1 to 2")
+	expectError(function()
+		ui.List:Insert(nil)
+	end, "can't insert nil")
+	expectError(function()
+		ui.Missing:Insert(1)
+	end, "can't insert into DataState(UI).Missing: it's nil")
+
+	ui.List:Remove()
+	ui.List:Remove()
+	local log = {}
+	listen(log, ui.List, "List")
+	check(ui.List:Remove() == nil, "removing from an empty array returns nil")
+	check(#log == 0, "removing from an empty array should do nothing")
+end)
+
+test("method names are never reserved", function()
+	local ui = DataState.new({
+		Read = { Value = 1 },
+		Write = 5,
+		Changed = { Insert = 2 },
+		Destroy = { X = 1 },
+		N = 3,
+	})
+	check(ui.Read.Value:Read() == 1, "data key Read")
+	check(ui.Read:Read().Value == 1, "Read:Read()")
+	check(ui:Read().Write == 5, "root read")
+	ui.Write = 6
+	check(ui.Write:Read() == 6, "assigning a data key named Write")
+	check(ui.Changed.Insert:Read() == 2, "nested method-named keys")
+	check(ui.Destroy.X:Read() == 1, "a data key named Destroy at the root")
+	expectError(function()
+		return ui.N.Read.Foo
+	end, "attempt to index method 'Read'")
+end)
+
+test("methods must be called with ':'", function()
+	local ui = DataState.new({ A = 1 })
+	expectError(function()
+		ui.A.Write(5)
+	end, "call methods with ':'")
+	expectError(function()
+		ui.A.Read()
+	end, "call methods with ':'")
+	expectError(function()
+		ui.A()
+	end, "attempt to call a number value")
+end)
+
+test("handles can't be stored as values", function()
+	local ui = DataState.new({ A = { X = 1 } })
+	expectError(function()
+		ui.B = ui.A
+	end, "can't store a DataState handle")
+	expectError(function()
+		ui.B = { Nested = ui.A }
+	end, "can't store a DataState handle")
+	expectError(function()
+		DataState.new({ ui.A })
+	end, "can't store a DataState handle")
+end)
+
+test("handle equality and tostring", function()
+	local ui = DataState.new({ A = { B = 1 } }, { Name = "UI" })
+	check(ui.A.B == ui.A.B, "same path should compare equal")
+	check(ui.A ~= ui.A.B, "different paths should differ")
+	check(ui.A ~= DataState.new({ A = {} }).A, "different states should differ")
+	check(tostring(ui.A.B) == "DataState(UI).A.B", "got " .. tostring(ui.A.B))
+	check(tostring(DataState.new({ [1] = {} })[1]) == "DataState[1]")
+end)
+
+test("Instance-like keys", function()
+	local part = newPart("Part")
+	local ui = DataState.new({ Owners = {} })
+	ui.Owners[part] = { Health = 100 }
+	ui.Owners[part].Health -= 10
+	check(ui.Owners[part].Health:Read() == 90)
+	check(ui:Read().Owners[part].Health == 90)
+end)
+
+------------------------------------------------------------------ signals
+
+test("Changed reports new and old values at every depth, root first", function()
+	local log = {}
+	local ui = DataState.new({ Round = { Teams = { Red = { Score = 0 } } } })
+	listen(log, ui, "root", { "Changed" })
+	listen(log, ui.Round.Teams.Red.Score, "score", { "Changed" })
+	listen(log, ui.Round, "round", { "Changed" })
+	local before = ui:Read()
+
+	ui.Round.Teams.Red.Score = 5
+	check(#log == 3, "expected 3 events:\n        " .. describeLog(log))
+	check(log[1].Label == "root" and log[2].Label == "round" and log[3].Label == "score", "wrong order:\n        " .. describeLog(log))
+	check(rawequal(log[1].A, ui:Read()) and rawequal(log[1].B, before), "root Changed should get the new and old roots")
+	check(table.isfrozen(log[1].A), "root Changed should get a frozen root")
+	check(log[3].A == 5 and log[3].B == 0, "score values")
+end)
+
+test("writing the current value does nothing", function()
+	local log, changes = {}, {}
+	local ui = DataState.new({ N = 1, T = { X = 1 } }, {
+		OnWrite = function(change)
+			table.insert(changes, change)
+		end,
+	})
+	listen(log, ui, "root")
+	listen(log, ui.N, "N")
+	local before = ui:Read()
+
+	ui.N = 1
+	ui.N *= 1
+	ui.N:Write(1)
+	ui.T = ui.T:Read()
+	ui:Write(ui:Read())
+	check(#log == 0, "events fired:\n        " .. describeLog(log))
+	check(#changes == 0, "OnWrite was called for a no-op write")
+	check(rawequal(ui:Read(), before), "root was replaced by a no-op write")
+end)
+
+test("replacing a table only fires for values under it that changed", function()
+	local log = {}
+	local ui = DataState.new({ Settings = { Volume = 1, Theme = "Dark", Keys = { Jump = "Space" } } })
+	listen(log, ui.Settings.Volume, "volume", { "Changed" })
+	listen(log, ui.Settings.Theme, "theme", { "Changed" })
+	listen(log, ui.Settings.Keys, "keys", { "Changed" })
+	listen(log, ui.Settings.Keys.Jump, "jump", { "Changed" })
+
+	ui.Settings = { Volume = 1, Theme = "Light", Keys = { Jump = "Space" } }
+	local labels = {}
+	for _, entry in log do
+		labels[entry.Label] = true
+	end
+	check(labels.theme and labels.keys, "changed values should fire:\n        " .. describeLog(log))
+	check(not labels.volume and not labels.jump, "unchanged values fired:\n        " .. describeLog(log))
+end)
+
+test("ChildAdded and ChildRemoved for key writes", function()
+	local log = {}
+	local ui = DataState.new({ Players = { A = 1 } })
+	listen(log, ui.Players, "players", { "ChildAdded", "ChildRemoved" })
+	ui.Players.B = 2
+	ui.Players.B = 3
+	ui.Players.A = nil
+	check(#log == 2, "expected 2 events:\n        " .. describeLog(log))
+	check(log[1].Event == "ChildAdded" and log[1].A == "B" and log[1].B == 2, "ChildAdded")
+	check(log[2].Event == "ChildRemoved" and log[2].A == "A" and log[2].B == 1, "ChildRemoved")
+end)
+
+test("replacing a table reports keys that appeared or disappeared", function()
+	local log = {}
+	local ui = DataState.new({ Game = { Players = { A = 1, B = 2 } } })
+	listen(log, ui.Game.Players, "players", { "Changed", "ChildAdded", "ChildRemoved" })
+
+	ui.Game = { Players = { B = 5, C = 3 } }
+	local added, removed, changedIndex, childIndex = {}, {}, nil, nil
+	for index, entry in log do
+		if entry.Event == "ChildAdded" then
+			added[entry.A] = entry.B
+			childIndex = childIndex or index
+		elseif entry.Event == "ChildRemoved" then
+			removed[entry.A] = entry.B
+			childIndex = childIndex or index
+		else
+			changedIndex = index
+		end
+	end
+	check(deepEqual(added, { C = 3 }) and deepEqual(removed, { A = 1 }), "got:\n        " .. describeLog(log))
+	check(changedIndex and childIndex and changedIndex < childIndex, "Changed should come before child events")
+end)
+
+test("Insert and Remove fire Changed but no child events on the array", function()
+	local log = {}
+	local ui = DataState.new({ List = { "a" } })
+	listen(log, ui.List, "list")
+	ui.List:Insert("b")
+	ui.List:Remove(1)
+	check(#log == 2 and log[1].Event == "Changed" and log[2].Event == "Changed", "got:\n        " .. describeLog(log))
+	check(deepEqual(log[1].A, { "a", "b" }) and deepEqual(log[1].B, { "a" }), "Insert Changed values")
+end)
+
+test("elements shifted by Insert fire Changed at their old index paths", function()
+	local log = {}
+	local ui = DataState.new({ List = { { Id = 1 }, { Id = 2 } } })
+	listen(log, ui.List[1].Id, "first", { "Changed" })
+	listen(log, ui.List[3], "third", { "Changed" })
+	ui.List:Insert(1, { Id = 0 })
+	check(#log == 2, "got:\n        " .. describeLog(log))
+	check(log[1].A == 0 and log[1].B == 1 or log[2].A == 0 and log[2].B == 1, "List[1].Id should go 1 -> 0")
+end)
+
+test("listeners on paths that don't exist yet", function()
+	local log = {}
+	local ui = DataState.new({ Inventory = {} })
+	listen(log, ui.Inventory.Sword, "sword")
+	ui.Inventory.Sword = { Durability = 100 }
+	check(#log >= 1 and log[1].Event == "Changed" and log[1].B == nil, "got:\n        " .. describeLog(log))
+	local added = false
+	for _, entry in log do
+		added = added or (entry.Event == "ChildAdded" and entry.A == "Durability")
+	end
+	check(added, "a new table should report its keys to ChildAdded listeners:\n        " .. describeLog(log))
+end)
+
+test("disconnecting stops events and frees bookkeeping", function()
+	local log = {}
+	local part = newPart("Part")
+	local ui = DataState.new({ Owners = { [part] = { Health = 1 } } })
+	local connections = {}
+	for _, connection in listen(log, ui.Owners[part].Health, "health") do
+		table.insert(connections, connection)
+	end
+	for _, connection in listen(log, ui.Missing, "missing") do
+		table.insert(connections, connection)
+	end
+	local state = Node.Inspect(ui)
+	check(not Listeners.IsEmpty(state.Listeners), "listeners should be registered")
+
+	for _, connection in connections do
+		check(connection.Connected, "connection should start connected")
+		connection:Disconnect()
+		check(not connection.Connected, "Disconnect should clear Connected")
+		connection:Disconnect()
+	end
+	ui.Owners[part].Health = 2
+	check(#log == 0, "events after disconnect:\n        " .. describeLog(log))
+	check(Listeners.IsEmpty(state.Listeners), "listener tree should be empty after every disconnect")
+end)
+
+test("a listener that errors doesn't stop the write or other listeners", function()
+	local ui = DataState.new({ N = 0 })
+	local ran = false
+	ui.N:Changed(function()
+		error("boom")
+	end)
+	ui.N:Changed(function()
+		ran = true
+	end)
+	ui.N = 1
+	check(ui.N:Read() == 1 and ran, "write or second listener didn't happen")
+	check(#ListenerErrors == 1, "expected the error to be reported")
+	table.clear(ListenerErrors)
+end)
+
+test("Destroy disconnects everything and blocks further use", function()
+	local ui = DataState.new({ A = 1 }, { Name = "UI" })
+	local connection = ui.A:Changed(function() end)
+	ui:Destroy()
+	check(not connection.Connected, "connections should be disconnected")
+	expectError(function()
+		return ui.A:Read()
+	end, "DataState(UI) was destroyed")
+	expectError(function()
+		ui.A = 2
+	end, "was destroyed")
+	ui:Destroy()
+end)
+
+------------------------------------------------------------------ advanced
+
+test("ReadOnly blocks handles, not the controller", function()
+	local log = {}
+	local ui, controller = DataState.new({ N = 1, List = {} }, { ReadOnly = true, Name = "UI" })
+	listen(log, ui.N, "N", { "Changed" })
+	for _, attempt in {
+		function() ui.N = 2 end,
+		function() ui.N:Write(2) end,
+		function() ui.N += 1 end,
+		function() ui.List:Insert(1) end,
+		function() ui.List:Remove() end,
+	} do
+		expectError(attempt, "DataState(UI) is read-only")
+	end
+	check(ui.N:Read() == 1, "read-only state changed")
+
+	controller:Set({ "N" }, 5)
+	controller:Insert({ "List" }, "a")
+	controller:Insert({ "List" }, 1, "b")
+	check(controller:Remove({ "List" }) == "a", "controller Remove")
+	check(ui.N:Read() == 5 and controller:Get({ "N" }) == 5, "controller writes should land")
+	check(deepEqual(ui.List:Read(), { "b" }), "got " .. show(ui.List:Read()))
+	check(#log == 1 and log[1].A == 5, "controller writes should fire listeners")
+end)
+
+test("controller writes take the table without copying it", function()
+	local ui, controller = DataState.new({})
+	local snapshot = { Players = { A = { Score = 1 } } }
+	controller:Set({}, snapshot)
+	check(rawequal(ui:Read(), snapshot), "root should be the adopted table")
+	check(table.isfrozen(snapshot) and table.isfrozen(snapshot.Players.A), "adopted tables are frozen")
+	expectError(function()
+		controller:Set("Players", 1)
+	end, "controller paths are arrays")
+end)
+
+test("OnWrite sees every change, before listeners, in applied order", function()
+	local order = {}
+	local ui
+	ui = DataState.new({ Coins = 0, List = {} }, {
+		OnWrite = function(change)
+			table.insert(order, { "write", change })
+		end,
+	})
+	ui.Coins:Changed(function(new)
+		table.insert(order, { "listener", new })
+		if new > 100 then
+			ui.Coins = 100
+		end
+	end)
+
+	ui.Coins = 150
+	check(ui.Coins:Read() == 100, "clamp should hold")
+	local writes = {}
+	for _, entry in order do
+		if entry[1] == "write" then
+			table.insert(writes, entry[2].Value)
+		end
+	end
+	check(deepEqual(writes, { 150, 100 }), "OnWrite should see 150 then 100, got " .. show(writes))
+	check(order[1][1] == "write" and order[2][1] == "listener", "OnWrite should run before listeners")
+
+	table.clear(order)
+	ui.List:Insert("a")
+	ui.List:Insert(1, "b")
+	ui.List:Remove(2)
+	local change = order[1][2]
+	check(change.Op == "Insert" and change.Position == 1 and change.Value == "a" and deepEqual(change.Path, { "List" }), "Insert change")
+	change = order[2][2]
+	check(change.Op == "Insert" and change.Position == 1 and change.Value == "b", "positional Insert change")
+	change = order[3][2]
+	check(change.Op == "Remove" and change.Position == 2 and change.NewLength == 1, "Remove change: " .. show(change))
+end)
+
+test("RootMethods", function()
+	local seen
+	local stream = DataState.new({ Score = 1, AddTarget = { Data = true } }, {
+		RootMethods = {
+			AddTarget = function(self, player)
+				seen = { self, player }
+				return "ok"
+			end,
+		},
+	})
+	check(stream:AddTarget("p1") == "ok", "root method should return its result")
+	check(seen[1] == stream and seen[2] == "p1", "root method gets the root handle and arguments")
+	check(stream.AddTarget.Data:Read() == true, "a data key with the same name is still reachable")
+	expectError(function()
+		stream.Score:AddTarget("p")
+	end, "attempt to index a number value with 'AddTarget'")
+	expectError(function()
+		DataState.new({}, { RootMethods = { Read = function() end } })
+	end, "can't replace the built-in method 'Read'")
+end)
+
+test("options are validated", function()
+	expectError(function()
+		DataState.new({}, { Readonly = true })
+	end, "unknown option 'Readonly'")
+	expectError(function()
+		DataState.new({}, { Name = 5 })
+	end, "option 'Name' must be a string")
+	expectError(function()
+		DataState.new(5)
+	end, "expects a table")
+end)
+
+------------------------------------------------------------------ fuzzer
+
+-- Applies random operations to a DataState and to a plain mutable model, and
+-- checks after each one that the state equals the model and that listeners got
+-- exactly the events the model's before and after call for.
+
+local KEYS = { "a", "b", "c" }
+
+-- Seeded xorshift32, so a failing seed replays exactly.
+local function NewRandom(seed)
+	local value = (seed * 2654435761) % 4294967296
+	if value == 0 then
+		value = 1
+	end
+	return {
+		NextInteger = function(_, min, max)
+			value = bit32.bxor(value, bit32.lshift(value, 13))
+			value = bit32.bxor(value, bit32.rshift(value, 17))
+			value = bit32.bxor(value, bit32.lshift(value, 5))
+			return min + value % (max - min + 1)
+		end,
+	}
+end
+
+local function modelGet(model, path, length)
+	local current = model
+	for index = 1, length or #path do
+		if type(current) ~= "table" then
+			return nil
+		end
+		current = current[path[index]]
+	end
+	return current
+end
+
+local function copyDeep(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, child in value do
+		copy[key] = copyDeep(child)
+	end
+	return copy
+end
+
+-- A proper sequence: keys exactly 1..n. Insert and Remove, like table.insert,
+-- are undefined on tables with holes, where # can differ between two tables
+-- holding the same keys.
+local function isArray(value)
+	if type(value) ~= "table" then
+		return false
+	end
+	local length, count = #value, 0
+	for key in value do
+		if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > length then
+			return false
+		end
+		count += 1
+	end
+	return count == length
+end
+
+local function randomValue(random, depth)
+	local roll = random:NextInteger(1, 10)
+	if roll <= 3 or depth >= 2 then
+		return random:NextInteger(0, 3)
+	elseif roll == 4 then
+		return ({ "x", "y" })[random:NextInteger(1, 2)]
+	elseif roll == 5 then
+		return random:NextInteger(0, 1) == 1
+	elseif roll <= 7 then
+		local array = {}
+		for index = 1, random:NextInteger(0, 3) do
+			array[index] = randomValue(random, depth + 1)
+		end
+		return array
+	else
+		local dictionary = {}
+		for _, key in KEYS do
+			if random:NextInteger(1, 2) == 1 then
+				dictionary[key] = randomValue(random, depth + 1)
+			end
+		end
+		return dictionary
+	end
+end
+
+-- Every path to a value in the model, plus some that lead nowhere.
+local function collectPaths(model, random)
+	local paths = { {} }
+	local function walk(value, path)
+		if type(value) ~= "table" then
+			return
+		end
+		for key, child in value do
+			local childPath = table.clone(path)
+			table.insert(childPath, key)
+			table.insert(paths, childPath)
+			walk(child, childPath)
+		end
+	end
+	walk(model, {})
+	-- New keys under existing tables.
+	local tables = {}
+	for _, path in paths do
+		if type(modelGet(model, path)) == "table" then
+			table.insert(tables, path)
+		end
+	end
+	for _ = 1, 3 do
+		local base = tables[random:NextInteger(1, #tables)]
+		local extended = table.clone(base)
+		table.insert(extended, KEYS[random:NextInteger(1, #KEYS)])
+		table.insert(paths, extended)
+	end
+	return paths
+end
+
+local function handleAt(state, path)
+	local node = state
+	for _, key in path do
+		node = node[key]
+	end
+	return node
+end
+
+local function isPrefix(prefix, path)
+	if #prefix > #path then
+		return false
+	end
+	for index, key in prefix do
+		if path[index] ~= key then
+			return false
+		end
+	end
+	return true
+end
+
+local function pathText(path)
+	local parts = {}
+	for _, key in path do
+		table.insert(parts, tostring(key))
+	end
+	return "/" .. table.concat(parts, "/")
+end
+
+local function sameValue(a, b)
+	if type(a) == "table" or type(b) == "table" then
+		return rawequal(a, b)
+	end
+	return a == b
+end
+
+local function runSeed(seed, steps)
+	local random = NewRandom(seed)
+	local model = randomValue(random, 0)
+	if type(model) ~= "table" then
+		model = {}
+	end
+	local state, controller = DataState.new(copyDeep(model))
+	local events = {}
+	local listeners = {}
+	local history = {}
+
+	local function addListener()
+		local paths = collectPaths(model, random)
+		local path = paths[random:NextInteger(1, #paths)]
+		local listener = { Path = path }
+		listener.Connections = {}
+		for _, event in { "Changed", "ChildAdded", "ChildRemoved" } do
+			table.insert(listener.Connections, handleAt(state, path)[event](handleAt(state, path), function(a, b)
+				table.insert(events, { Listener = listener, Event = event, A = a, B = b, Order = #events + 1 })
+			end))
+		end
+		table.insert(listeners, listener)
+	end
+
+	for _ = 1, 4 do
+		addListener()
+	end
+
+	for step = 1, steps do
+		-- Churn listeners.
+		if random:NextInteger(1, 4) == 1 then
+			addListener()
+		end
+		if #listeners > 0 and random:NextInteger(1, 5) == 1 then
+			local listener = table.remove(listeners, random:NextInteger(1, #listeners))
+			for _, connection in listener.Connections do
+				connection:Disconnect()
+			end
+		end
+
+		-- Snapshot what each listener's path holds before the operation.
+		for _, listener in listeners do
+			local value = modelGet(model, listener.Path)
+			listener.BeforeRef, listener.BeforeCopy = value, copyDeep(value)
+		end
+
+		if OPTIONS.trace then
+			print(string.format("step %d  model %s", step, show(model)))
+		end
+
+		-- Pick and apply an operation to both.
+		local paths = collectPaths(model, random)
+		local roll = random:NextInteger(1, 10)
+		local op
+		local arrays = {}
+		for _, path in paths do
+			if isArray(modelGet(model, path)) then
+				table.insert(arrays, path)
+			end
+		end
+
+		if roll <= 2 and #arrays > 0 then
+			local path = arrays[random:NextInteger(1, #arrays)]
+			local array = modelGet(model, path)
+			local value = randomValue(random, 1)
+			if random:NextInteger(1, 2) == 1 then
+				local position = random:NextInteger(1, #array + 1)
+				op = { Kind = "Insert", Path = path, Position = position, Value = value }
+				table.insert(array, position, copyDeep(value))
+				if random:NextInteger(1, 3) == 1 then
+					controller:Insert(path, position, copyDeep(value))
+				else
+					local node = handleAt(state, path)
+					node:Insert(position, copyDeep(value))
+				end
+			else
+				local position = if #array > 0 then random:NextInteger(1, #array) else nil
+				op = { Kind = "Remove", Path = path, Position = position }
+				local expected = if position then table.remove(array, position) else nil
+				local node = handleAt(state, path)
+				local removed = node:Remove(position)
+				check(deepEqual(removed, expected), string.format("seed %d step %d: Remove returned %s, expected %s",
+					seed, step, show(removed), show(expected)))
+				if not position then
+					op.NoOp = true
+				end
+			end
+		elseif roll == 3 then
+			-- A write with nowhere to go.
+			local base = paths[random:NextInteger(1, #paths)]
+			if type(modelGet(model, base)) ~= "table" then
+				local path = table.clone(base)
+				table.insert(path, "a")
+				table.insert(path, "b")
+				op = { Kind = "Fail", Path = path }
+				local ok = pcall(function()
+					local node = handleAt(state, { table.unpack(path, 1, #path - 2) })
+					node.a.b = 1
+				end)
+				check(not ok, string.format("seed %d step %d: write under %s should fail", seed, step, pathText(base)))
+			else
+				op = { Kind = "NoOp" }
+			end
+		else
+			local path = paths[random:NextInteger(1, #paths)]
+			if #path == 0 then
+				local value = randomValue(random, 0)
+				if type(value) ~= "table" then
+					value = { a = value }
+				end
+				op = { Kind = "Set", Path = path, Value = value }
+				local old = model
+				model = copyDeep(value)
+				op.OldRef = old
+				state:Write(copyDeep(value))
+			elseif type(modelGet(model, path, #path - 1)) == "table" then
+				local parent = modelGet(model, path, #path - 1)
+				local key = path[#path]
+				local old = parent[key]
+				local value
+				local useArithmetic = type(old) == "number" and random:NextInteger(1, 3) == 1
+				if useArithmetic then
+					local delta = random:NextInteger(0, 2)
+					value = old + delta
+					local node = handleAt(state, { table.unpack(path, 1, #path - 1) })
+					node[key] += delta
+				else
+					value = if random:NextInteger(1, 6) == 1 then nil else randomValue(random, #path)
+					local via = random:NextInteger(1, 3)
+					if via == 1 then
+						handleAt(state, { table.unpack(path, 1, #path - 1) })[key] = copyDeep(value)
+					elseif via == 2 then
+						handleAt(state, path):Write(copyDeep(value))
+					else
+						controller:Set(path, copyDeep(value))
+					end
+				end
+				parent[key] = copyDeep(value)
+				op = { Kind = "Set", Path = path, Value = value, OldRef = old }
+				if type(old) ~= "table" and type(value) ~= "table" and old == value then
+					op.NoOp = true
+				end
+			else
+				op = { Kind = "NoOp" }
+			end
+		end
+		table.insert(history, op)
+		if OPTIONS.trace then
+			print(string.format("        %s %s pos=%s value=%s", op.Kind, pathText(op.Path or {}), tostring(op.Position), show(op.Value)))
+		end
+
+		-- The state must equal the model.
+		check(deepEqual(state:Read(), model), string.format("seed %d step %d (%s %s): state %s, model %s", seed, step,
+			op.Kind, pathText(op.Path or {}), show(state:Read()), show(model)))
+
+		-- Work out the events each listener should have received.
+		local expected = {}
+		local function expect(listener, event, a, b)
+			table.insert(expected, { Listener = listener, Event = event, A = a, B = b })
+		end
+		local active = op.Kind == "Set" or op.Kind == "Insert" or op.Kind == "Remove"
+		if active and not op.NoOp then
+			local target = op.Path
+			local isArrayOp = op.Kind ~= "Set"
+			for _, listener in listeners do
+				local path = listener.Path
+				local afterRef = modelGet(model, path)
+				local afterCopy = copyDeep(afterRef)
+				local changed
+				if isPrefix(path, target) then
+					changed = true
+				elseif isPrefix(target, path) then
+					changed = not sameValue(listener.BeforeRef, afterRef)
+				else
+					changed = false
+				end
+
+				if changed then
+					expect(listener, "Changed", afterCopy, listener.BeforeCopy)
+				end
+
+				-- The table holding the written key.
+				if not isArrayOp and #target > 0 and #path == #target - 1 and isPrefix(path, target) then
+					local key = target[#target]
+					local oldChild = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy[key] else nil
+					local newChild = if type(afterCopy) == "table" then afterCopy[key] else nil
+					if oldChild == nil and newChild ~= nil then
+						expect(listener, "ChildAdded", key, newChild)
+					elseif newChild == nil and oldChild ~= nil then
+						expect(listener, "ChildRemoved", key, oldChild)
+					end
+				end
+
+				-- Tables at or under the write: keys that appeared or went away.
+				local diffs = changed and isPrefix(target, path) and not (isArrayOp and #path == #target)
+				if diffs then
+					local oldTable = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy else {}
+					local newTable = if type(afterCopy) == "table" then afterCopy else {}
+					for key, child in oldTable do
+						if newTable[key] == nil then
+							expect(listener, "ChildRemoved", key, child)
+						end
+					end
+					for key, child in newTable do
+						if oldTable[key] == nil then
+							expect(listener, "ChildAdded", key, child)
+						end
+					end
+				end
+			end
+		end
+
+		-- Compare as multisets.
+		local unmatched = table.clone(events)
+		local missing = {}
+		for _, want in expected do
+			local found = nil
+			for index, got in unmatched do
+				if got.Listener == want.Listener and got.Event == want.Event
+					and deepEqual(got.A, want.A) and deepEqual(got.B, want.B) then
+					found = index
+					break
+				end
+			end
+			if found then
+				table.remove(unmatched, found)
+			else
+				table.insert(missing, want)
+			end
+		end
+		if #missing > 0 or #unmatched > 0 then
+			local lines = {}
+			for _, entry in missing do
+				table.insert(lines, "missing  " .. pathText(entry.Listener.Path) .. " " .. entry.Event .. "(" .. show(entry.A) .. ", " .. show(entry.B) .. ")")
+			end
+			for _, entry in unmatched do
+				table.insert(lines, "extra    " .. pathText(entry.Listener.Path) .. " " .. entry.Event .. "(" .. show(entry.A) .. ", " .. show(entry.B) .. ")")
+			end
+			error(string.format("seed %d step %d (%s %s): wrong events\n        %s", seed, step, op.Kind,
+				pathText(op.Path or {}), table.concat(lines, "\n        ")), 0)
+		end
+
+		-- Order: a value's Changed comes after its ancestors' Changed, and its
+		-- child events come after its own Changed.
+		for _, first in events do
+			for _, second in events do
+				if first.Order < second.Order and first.Listener ~= second.Listener
+					and first.Event == "Changed" and second.Event == "Changed"
+					and isPrefix(second.Listener.Path, first.Listener.Path)
+					and #second.Listener.Path < #first.Listener.Path then
+					error(string.format("seed %d step %d: %s Changed fired before its ancestor %s", seed, step,
+						pathText(first.Listener.Path), pathText(second.Listener.Path)), 0)
+				end
+			end
+			if first.Event ~= "Changed" then
+				for _, second in events do
+					if second.Listener == first.Listener and second.Event == "Changed" and second.Order > first.Order then
+						error(string.format("seed %d step %d: %s child event fired before its Changed", seed, step,
+							pathText(first.Listener.Path)), 0)
+					end
+				end
+			end
+		end
+
+		table.clear(events)
+	end
+
+	-- Everything disconnected leaves nothing behind.
+	for _, listener in listeners do
+		for _, connection in listener.Connections do
+			connection:Disconnect()
+		end
+	end
+	local inner = Node.Inspect(state)
+	check(Listeners.IsEmpty(inner.Listeners), string.format("seed %d: listener tree not empty after disconnecting", seed))
+end
+
+test("fuzz: state and events match a plain-table model", function()
+	if OPTIONS.seed then
+		runSeed(tonumber(OPTIONS.seed), tonumber(OPTIONS.steps) or 200)
+		return
+	end
+	for seed = 1, tonumber(OPTIONS.seeds) or 100 do
+		runSeed(seed, tonumber(OPTIONS.steps) or 200)
+	end
+end)
+
+------------------------------------------------------------------ summary
+
+print(string.format("\n%d passed, %d failed", results.passed, results.failed))
+process.exit(if results.failed == 0 then 0 else 1)

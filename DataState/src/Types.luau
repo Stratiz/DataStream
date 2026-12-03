@@ -1,7 +1,18 @@
 --!nonstrict
--- Prototype of DataState's typed handles (a Luau user-defined type function).
--- Checked with luau-analyze, new solver. See DataState/DESIGN.md section 6.
--- nonstrict: strict mode reports false positives inside type function bodies.
+--[[
+    Types.luau
+    Stratiz
+
+    Description:
+        DataState's exported types. Typed handles are built by a user-defined
+        type function (_Handle), which needs Luau's new type solver; with the
+        old solver every handle is simply untyped.
+
+        nonstrict: strict mode reports false positives inside type function
+        bodies. Checked by tests/types (see DESIGN.md section 6 for what it
+        covers and its limits).
+
+--]]
 
 export type Connection = {
 	Connected: boolean,
@@ -9,8 +20,35 @@ export type Connection = {
 	Destroy: (self: Connection) -> (),
 }
 
-type function _Node(value, connection, readOnlyFlag)
+export type Change = {
+	Path: { any },
+	Value: any,
+	Op: "Set" | "Insert" | "Remove",
+	Position: number?,
+	NewLength: number?,
+}
+
+export type Options = {
+	Name: string?,
+	ReadOnly: boolean?,
+	OnWrite: ((change: Change) -> ())?,
+	RootMethods: { [string]: (...any) -> ...any }?,
+}
+
+export type Controller = {
+	Get: (self: Controller, path: { any }) -> any,
+	Set: (self: Controller, path: { any }, value: any) -> any,
+	-- controller:Insert(path, value) or controller:Insert(path, position, value)
+	Insert: (self: Controller, path: { any }, ...any) -> (),
+	Remove: (self: Controller, path: { any }, position: number?) -> any,
+	Destroy: (self: Controller) -> (),
+}
+
+-- Builds the handle type for a value type. readOnlyFlag drops everything that
+-- writes; rootFlag adds the root-only Destroy.
+type function _Handle(value, connection, readOnlyFlag, rootFlag)
 	local readOnly = readOnlyFlag:is("singleton") and readOnlyFlag:value() == true
+	local isRoot = rootFlag:is("singleton") and rootFlag:value() == true
 
 	-- Handles already built, so self-referencing data types terminate.
 	local built: { { from: type, to: type } } = {}
@@ -52,30 +90,36 @@ type function _Node(value, connection, readOnlyFlag)
 		return fn(head, returns)
 	end
 
-	local build: (type, boolean) -> type
+	local build: (type, boolean, boolean) -> type
 
-	build = function(v: type, isEntry: boolean): type
+	build = function(v: type, isEntry: boolean, root: boolean): type
 		if v:is("any") or v:is("unknown") then
 			return types.any
 		end
 
-		local existing = lookup(v)
-		if existing then
-			return existing
+		-- The root handle isn't shared with nested occurrences of its type,
+		-- which mustn't get Destroy.
+		if not root then
+			local existing = lookup(v)
+			if existing then
+				return existing
+			end
 		end
 
 		local node = types.newtable()
-		table.insert(built, { from = v, to = node })
+		if not root then
+			table.insert(built, { from = v, to = node })
+		end
 
 		local changedArg = if isEntry then types.optional(v) else v
 		node:setreadproperty(types.singleton("Read"), method({}, { v }))
-		node:setreadproperty(
-			types.singleton("Changed"),
-			method({ fn({ changedArg, changedArg }, {}) }, { connection })
-		)
+		node:setreadproperty(types.singleton("Changed"), method({ fn({ changedArg, changedArg }, {}) }, { connection }))
 		if not readOnly then
 			-- Entries under a dynamic key can be deleted by writing nil.
 			node:setreadproperty(types.singleton("Write"), method({ if isEntry then types.optional(v) else v }, {}))
+		end
+		if root then
+			node:setreadproperty(types.singleton("Destroy"), method({}, {}))
 		end
 
 		local inner = withoutNil(v)
@@ -84,7 +128,7 @@ type function _Node(value, connection, readOnlyFlag)
 			for key, prop in inner:properties() do
 				local fieldType = prop.read or prop.write
 				if fieldType then
-					node:setreadproperty(key, build(fieldType, false))
+					node:setreadproperty(key, build(fieldType, false, false))
 					if not readOnly then
 						node:setwriteproperty(key, fieldType)
 					end
@@ -97,7 +141,7 @@ type function _Node(value, connection, readOnlyFlag)
 				local key = indexer.index
 				-- Luau can't yet give an indexer different read and write types,
 				-- so dynamic keys read as handles and are written with :Write().
-				node:setindexer(key, build(element, true))
+				node:setindexer(key, build(element, true, false))
 
 				local childCallback = fn({ key, element }, {})
 				node:setreadproperty(types.singleton("ChildAdded"), method({ childCallback }, { connection }))
@@ -119,6 +163,8 @@ type function _Node(value, connection, readOnlyFlag)
 			end
 		end
 
+		-- Luau checks `a.b += 1` against the read type of a.b (this handle), so
+		-- arithmetic returns any; the operand is still checked.
 		if not readOnly and inner and inner:is("number") then
 			local arithmetic = fn({ node, types.number }, { types.any })
 			node:setmetatable(types.newtable({
@@ -132,22 +178,17 @@ type function _Node(value, connection, readOnlyFlag)
 		return node
 	end
 
-	return build(value, false)
+	return build(value, false, isRoot)
 end
 
-export type State<T> = _Node<T, Connection, false>
-export type ReadOnlyState<T> = _Node<T, Connection, true>
+-- A state: the root handle.
+export type State<T> = _Handle<T, Connection, false, true>
+-- A state whose handles can't write (DataState.new with ReadOnly = true).
+export type ReadOnlyState<T> = _Handle<T, Connection, true, true>
+-- A handle below the root.
+export type Node<T> = _Handle<T, Connection, false, false>
+export type ReadOnlyNode<T> = _Handle<T, Connection, true, false>
 
-local DataState = {}
+export type New = (initial: {}, options: Options?) -> (State<any>, Controller)
 
--- Untyped by default: callers opt in by annotating the result as State<T>.
-function DataState.new(initial: {}): State<any>
-	return nil :: any
-end
-
--- Stand-in for a ReadOnly controlled state (DataStream's client mirrors).
-function DataState.readOnly(initial: {}): ReadOnlyState<any>
-	return nil :: any
-end
-
-return DataState
+return {}

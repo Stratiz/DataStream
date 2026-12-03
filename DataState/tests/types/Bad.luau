@@ -1,0 +1,40 @@
+--!strict
+-- Mistakes: luau-analyze must report a type error on every line marked
+-- "-- BAD", and nowhere else. Lines marked "-- LIMIT" are valid at runtime but
+-- rejected by the types (see DESIGN.md section 6); if one stops erroring, Luau
+-- has lifted that limit and the types can be loosened.
+local DataState = require("./DataState")
+
+type UI = {
+	MenuOpen: boolean,
+	Tab: "Shop" | "Settings",
+	Coins: number,
+	Inventory: { { Id: number } },
+	Scores: { [string]: number },
+	Nested: { Value: number },
+}
+local initial: UI = { MenuOpen = false, Tab = "Shop", Coins = 0, Inventory = {}, Scores = {}, Nested = { Value = 1 } }
+local ui: DataState.State<UI> = DataState.new(initial)
+
+ui.MenuOpen = "yes" -- BAD: wrong value type
+ui.Tab = "Shopp" -- BAD: not one of the literals
+ui.Missing = 1 -- BAD: unknown field
+local _s: string = ui.Coins:Read() -- BAD: Read returns number
+ui.Inventory:Insert({ Id = "x" }) -- BAD: wrong element type
+ui.MenuOpen += 1 -- BAD: arithmetic on a boolean
+ui.Scores["a"] += "x" -- BAD: arithmetic with a string
+ui.Coins:Changed(function(_new: string) end) -- BAD: wrong callback type
+ui.MenuOpen:Insert(true) -- BAD: Insert on a non-array
+ui.Scores["a"]:Write("x") -- BAD: wrong entry type
+ui.Nested:Destroy() -- BAD: Destroy is only on the root
+DataState.new(5) -- BAD: initial must be a table
+
+local mirror: DataState.ReadOnlyState<UI> = DataState.new(initial, { ReadOnly = true })
+mirror.Coins = 5 -- BAD: read-only write
+mirror.Coins:Write(5) -- BAD: no Write on read-only
+mirror.Coins += 1 -- BAD: no arithmetic on read-only
+mirror.Inventory:Insert({ Id = 1 }) -- BAD: no Insert on read-only
+
+ui.Scores["a"] = 3 -- LIMIT: write entries with ui.Scores["a"]:Write(3)
+
+return nil
