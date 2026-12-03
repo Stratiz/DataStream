@@ -21,6 +21,8 @@ DataState/
   README.md          user docs (required to publish)
   LICENSE            MIT, same as DataStream (required to publish)
   DESIGN.md          this file (not published: only src/ ships)
+  spike/             type prototype checked with luau-analyze (section 6); becomes
+                     src/Types.luau and a type test once the API is approved
   src/
     init.luau        public entry: DataState.new, DataState.controlled, exported types
     State.luau       one state: frozen root, copy-on-write writes, array ops, the write hook
@@ -33,7 +35,7 @@ DataState/
 ```
 
 Only `src/` is published (Forest re-roots the archive at the root module's
-folder), so `DESIGN.md` and `tests/` never ship.
+folder), so `DESIGN.md`, `spike/` and `tests/` never ship.
 
 **Dependencies: none (proposed).** Today the engine uses `stratiz/Signal` with one
 Signal object per listened path. DataState only needs "a list of callbacks per
@@ -62,7 +64,9 @@ local ui = DataState.new({
 local ui = DataState.new(initial, { Name = "UI" })
 ```
 
-`DataState.new(initial: table, options: { Name: string? }?) -> State<T>`
+`DataState.new(initial: table, options: { Name: string? }?) -> State<any>`
+
+Untyped unless you annotate the result (section 6).
 
 The state is its root handle. Indexing a handle gives the handle for that path
 (`ui.Toasts`, `ui.Toasts[1].Text`); nothing is read until you call a method.
@@ -197,30 +201,69 @@ Without a type, everything is `any`, like today:
 local ui = DataState.new({ MenuOpen = false })   -- State<any>
 ```
 
-With a type, you annotate once:
+With a type, you annotate the result once:
 
 ```lua
-type UI = { MenuOpen: boolean, Tab: string, Toasts: { { Text: string } } }
+type UI = { MenuOpen: boolean, Tab: "Shop" | "Settings", Coins: number, Toasts: { { Text: string } } }
+
+local initial: UI = { MenuOpen = false, Tab = "Shop", Coins = 0, Toasts = {} }  -- checks initial
 local ui: DataState.State<UI> = DataState.new(initial)
 
-ui.MenuOpen = true                  -- ok
-ui.MenuOpen = "yes"                 -- type error
-ui.Toasts:Insert({ Text = "Hi" })   -- element type checked
-ui.Tab:Changed(function(new, old) end)  -- new: string, old: string?
+ui.MenuOpen = true                       -- ok
+ui.MenuOpen = "yes"                      -- type error
+ui.Tab = "Shopp"                         -- type error
+ui.Coins += 1                            -- ok; ui.MenuOpen += 1 is a type error
+ui.Toasts:Insert({ Text = "Hi" })        -- element type checked
+ui.Coins:Changed(function(new, old) end) -- new: number, old: number
 ```
 
-The type is deliberately not inferred from `initial`: `Toasts = {}` would infer an
-empty table type and reject every later insert.
+The type is deliberately not inferred from `initial`. Verified: inferring turns
+`Toasts = {}` into an empty table type, which rejects every later `Insert` and
+every dynamic key.
 
 **Exported types:** `State<T>`, `Node<T>`, `Connection`, `Controller<T>`, `Change`.
 DataStream re-uses `Node<T>` for its stream types.
 
-**Unverified:** typing each field (`ui.Tab` as a string handle, `+=` on number
-handles, read-only handles for the client) needs Luau user-defined type
-functions, which only the new type solver supports. This has to be checked with
-the Luau analyzer before it ships. If it doesn't work, handles stay `any` below
-the root and only the root's `Read()` / `Changed` are typed. That fallback can be
-upgraded later without breaking anyone.
+### Verified with the Luau analyzer
+
+A prototype of the type function is in `DataState/spike/` (`Types.luau`), with
+`Good.luau` (valid usage, must have no errors) and `Bad.luau` (each marked line
+must error). Run with `luau-analyze --mode=strict Good.luau Bad.luau` from that
+folder. Results with the Luau CLI released 2026-11-20 (new solver is its default):
+
+| What | Result |
+|---|---|
+| Nested fields, literal unions, optional fields, self-referencing types | Typed |
+| `Read()` return types, `Write()` argument types | Typed |
+| `node.Field = value` | Checked against the field's type |
+| `+=` `-=` `*=` `/=` | Checked; only allowed on number handles |
+| Arrays: `Insert` (both forms), `Remove` | Element type checked; not offered on non-arrays |
+| Maps `{[K]: V}`: handles, `ChildAdded` / `ChildRemoved` key and value | Typed |
+| `Changed` callbacks | Typed (`(V, V)` for fields, `(V?, V?)` for map/array entries) |
+| Read-only variant (client) | No `Write`, no assignment, no arithmetic, no `Insert` / `Remove` |
+| Untyped states | `any`, everything allowed |
+| 14 deliberate mistakes in `Bad.luau` | All 14 reported, each on its own line |
+
+### Limits found
+
+1. **Map/array entries can't be assigned with `=` in typed code.** Luau can't
+   yet give an indexer different read and write types ("luau does not yet
+   support separate read/write types for indexers"). Write entries with
+   `:Write()`: `ui.Scores[key]:Write(5)`, and delete with `:Write(nil)`.
+   `ui.Scores[key] = 5` still works at runtime and in untyped code. `+=` on
+   entries does type-check. Named fields are unaffected.
+2. **Arithmetic on a handle is typed `any`.** Luau checks `a.b += 1` against the
+   *read* type of `a.b` (the handle), not its write type (repro in
+   `spike/Repro.luau`), so `+` on a number handle is declared to return `any`.
+   `+=` stays fully checked; `local x = ui.Coins + 1` is untyped (it's a number
+   at runtime). Use `ui.Coins:Read() + 1` for a typed result.
+3. **Error messages show the expanded handle type** rather than `State<UI>`, so
+   type errors are long. They do point at the right line and field.
+4. **Old type solver:** users' own code sees no errors and is simply untyped,
+   but the old solver reports 3 errors inside DataState's type module, since it
+   can't parse type functions. Not fixable from our side. Studio's and
+   luau-lsp's default solver needs checking; the Luau CLI now defaults to the
+   new one.
 
 ---
 
