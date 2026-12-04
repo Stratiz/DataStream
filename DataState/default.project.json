@@ -1,0 +1,12 @@
+{
+  "name": "DataState",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "DataState": {
+        "$path": "src"
+      }
+    }
+  }
+}
