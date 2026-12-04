@@ -174,7 +174,8 @@ end
 -- Entries start at start (after the epoch). Per entry: define, update, then
 -- frees, so an entry can use an id it frees. Updates a snapshot already
 -- contains are skipped (array ops would double apply), but their defines and
--- frees still run.
+-- frees still run. The whole batch is one DataState batch: listeners fire once,
+-- after all of it is applied.
 function Apply:Batch(mirror, header : buffer, start : number, items : { any }?) : boolean
     local decoded, entries = pcall(DecodeBatch, header, start, items or {})
     if not decoded then
@@ -182,41 +183,46 @@ function Apply:Batch(mirror, header : buffer, start : number, items : { any }?) 
         return false
     end
 
+    local applied = true
     local paths = mirror.Paths
-    for _, entry in entries do
-        local pathMode = entry.PathMode
-        if pathMode == Wire.PATH_DEFINE then
-            paths[entry.PathId] = table.freeze(entry.Path)
-        end
-
-        local lastSequence = mirror.LastSequence
-        if lastSequence == nil or entry.Sequence > lastSequence then
-            mirror.LastSequence = entry.Sequence
-
-            local path
-            if pathMode == Wire.PATH_ROOT then
-                path = ROOT_PATH
-            elseif pathMode == Wire.PATH_INLINE then
-                path = Repairs:DecodePath(entry.Path)
-            else
-                path = paths[entry.PathId]
+    mirror.Controller:Batch(function()
+        for _, entry in entries do
+            local pathMode = entry.PathMode
+            if pathMode == Wire.PATH_DEFINE then
+                paths[entry.PathId] = table.freeze(entry.Path)
             end
 
-            if not path or not ApplyUpdate(mirror, path, entry.Value, entry.Repairs, entry.OpKind, entry.Position) then
-                return false
-            end
-        end
+            local lastSequence = mirror.LastSequence
+            if lastSequence == nil or entry.Sequence > lastSequence then
+                mirror.LastSequence = entry.Sequence
 
-        if entry.Frees then
-            for _, id in entry.Frees do
-                paths[id] = nil
+                local path
+                if pathMode == Wire.PATH_ROOT then
+                    path = ROOT_PATH
+                elseif pathMode == Wire.PATH_INLINE then
+                    path = Repairs:DecodePath(entry.Path)
+                else
+                    path = paths[entry.PathId]
+                end
+
+                -- What applied so far still lands; the caller re-syncs.
+                if not path or not ApplyUpdate(mirror, path, entry.Value, entry.Repairs, entry.OpKind, entry.Position) then
+                    applied = false
+                    return
+                end
+            end
+
+            if entry.Frees then
+                for _, id in entry.Frees do
+                    paths[id] = nil
+                end
+            end
+            if entry.ClearsPaths then
+                table.clear(paths)
             end
         end
-        if entry.ClearsPaths then
-            table.clear(paths)
-        end
-    end
-    return true
+    end)
+    return applied
 end
 
 --= Return Module =--

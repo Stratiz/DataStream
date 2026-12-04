@@ -181,6 +181,9 @@ local MUTATIONS = {
 	noepochcheck = { "Client/init.luau",
 		"if mirror.Epoch ~= epoch then",
 		"if false then" },
+	nobatchapply = { "Client/Apply.luau",
+		"mirror.Controller:Batch(function()",
+		";(function(fn) fn() end)(function()" },
 }
 local MUTATION = if OPTIONS.mutate then assert(MUTATIONS[OPTIONS.mutate], "unknown mutation " .. OPTIONS.mutate) else nil
 
@@ -973,6 +976,121 @@ test("a re-sync reply that arrives after a switch is ignored", function()
 	rt.Settle()
 	_G.DataStreamFailBatch = nil
 	check(a.DataStream.Team.Name:Get() == "Blue", "a stale re-sync reply must not undo the switch")
+	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
+end)
+
+------------------------------------------------------------------ batches and observers
+
+test("client listeners fire once per update and see all of it", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local wallet = rt.DataStream:MakeStream("Wallet", { Coins = 0, Gems = 0, Items = {} }, { Default = true })
+	rt.Settle()
+
+	local mine = a.DataStream.Wallet
+	local rootCalls, coinCalls, gemsSeen = 0, 0, nil
+	mine:Changed(function()
+		rootCalls += 1
+	end)
+	mine.Coins:Changed(function()
+		coinCalls += 1
+		gemsSeen = mine.Gems:Get()
+	end)
+
+	wallet.Coins = 10
+	wallet.Gems = 5
+	wallet.Items:Insert("Sword")
+	wallet.Coins += 1
+	rt.Settle()
+	verify(rt, { { Name = "Wallet" } })
+	check(rootCalls == 1, "the root should change once per update, got " .. rootCalls)
+	check(coinCalls == 1, "Coins should change once, got " .. coinCalls)
+	check(gemsSeen == 5, "a listener should see the whole update, Gems was " .. tostring(gemsSeen))
+end)
+
+test("server Batch: many writes, one update; an error sends nothing", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local scores = {}
+	for index = 1, 200 do
+		scores["p" .. index] = { Score = index }
+	end
+	local board = rt.DataStream:MakeStream("Board", { Scores = scores, Round = 1 }, { Default = true })
+	rt.Settle()
+	local scoreCalls = 0
+	a.DataStream.Board.Scores:Changed(function()
+		scoreCalls += 1
+	end)
+
+	board:Batch(function()
+		for id in board.Scores:Get() do
+			board.Scores[id].Score = 0
+		end
+		board.Round += 1
+	end)
+	rt.Settle()
+	verify(rt, { { Name = "Board" } })
+	check(scoreCalls == 1, "Scores should change once on the client, got " .. scoreCalls)
+	check(a.DataStream.Board.Scores.p7.Score:Get() == 0, "the reset should reach the client")
+
+	local calls = a.Stats.EventCalls
+	expectError(function()
+		board:Batch(function()
+			board.Round = 99
+			error("abort")
+		end)
+	end, "abort")
+	rt.Settle()
+	check(board.Round:Get() == 2 and a.DataStream.Board.Round:Get() == 2, "a failed batch applies nothing")
+	check(a.Stats.EventCalls == calls, "a failed batch sends nothing")
+end)
+
+test("Observe and Each on client streams follow changes, a switch and removal", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red", Members = { Ann = true } }, { Targets = { a.Player } })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue", Members = { Bo = true, Cy = true } })
+	rt.Settle()
+
+	local team = a.DataStream.Team
+	local names, live = {}, {}
+	team.Name:Observe(function(name)
+		table.insert(names, tostring(name))
+	end)
+	team.Members:Each(function(member)
+		live[member] = true
+		return function()
+			live[member] = nil
+		end
+	end)
+	local function members()
+		local list = {}
+		for member in live do
+			table.insert(list, member)
+		end
+		table.sort(list)
+		return table.concat(list, ",")
+	end
+	check(members() == "Ann" and names[1] == "Red", "initial: " .. members() .. " / " .. table.concat(names, ","))
+
+	red.Members.Dee = true
+	red.Members.Ann = nil
+	rt.Settle()
+	check(members() == "Dee", "after add and remove: " .. members())
+
+	red:RemoveTarget(a.Player)
+	blue:AddTarget(a.Player)
+	rt.Settle()
+	check(members() == "Bo,Cy", "after the switch: " .. members())
+	check(table.concat(names, ",") == "Red,Blue", "names: " .. table.concat(names, ","))
+
+	blue:RemoveTarget(a.Player)
+	rt.Settle()
+	check(members() == "", "after removal: " .. members())
+	check(names[#names] == "nil", "Name should be nil once removed, got " .. names[#names])
 	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
 end)
 

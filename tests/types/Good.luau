@@ -40,6 +40,12 @@ data.Coins:Changed(function(new, old)
     local _o : number = old
 end)
 
+-- bulk writes
+data:Batch(function()
+    data.Coins = 0
+    data.Stats.Level:Set(1)
+end)
+
 -- stream methods
 data:AddTarget(player)
 data:RemoveTarget(player)
@@ -73,6 +79,14 @@ end)
 mine.Inventory:ChildAdded(function(index, item)
     local _i : number = index
     local _id : number = item.Id
+end)
+mine.Coins:Observe(function(coins)
+    local _c : number = coins
+end)
+mine.Inventory:Each(function(index, item)
+    local _i : number = index
+    local _d : number = item.Durability
+    return function() end
 end)
 local remoteHealth = Client:WaitForStream(Streams.Health, model)
 local _remoteHp : number = remoteHealth.Value:Get()

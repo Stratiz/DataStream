@@ -30,5 +30,8 @@ mine.Coins:Set(1) -- BAD: no Set on the client
 mine.Inventory:Insert({ Id = 1 }) -- BAD: no Insert on the client
 mine:AddTarget(player) -- BAD: no target methods on the client
 local _c : string = mine.Coins:Get() -- BAD: Get returns number
+mine:Batch(function() end) -- BAD: client streams can't write
+mine.Coins:Observe(function(coins) local _s : string = coins end) -- BAD: Coins is a number
+data:Batch() -- BAD: Batch takes a function
 
 return nil

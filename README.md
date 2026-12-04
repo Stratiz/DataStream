@@ -33,7 +33,7 @@ local mine = DataStreamClient:WaitForStream("PlayerData", Players.LocalPlayer)
 print(mine.Coins:Get())
 ```
 
-Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, `Changed`, `ChildAdded`, `ChildRemoved`. Everything you read is frozen. See the [DataState README](DataState/README.md).
+Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, `Changed`, `ChildAdded`, `ChildRemoved`, `Observe`, `Each` and `Batch`. Everything you read is frozen. See the [DataState README](DataState/README.md).
 
 ## Streams
 
@@ -52,6 +52,7 @@ Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, 
 | `stream:GetTargets()` | The players it's sent to |
 | `stream:HasTarget(player)` | |
 | `stream:GetKey()` | |
+| `stream:Batch(fn)` | Writes inside `fn` apply together: each table is copied once, and nothing applies if `fn` errors |
 | `stream:Destroy()` | Removes it from every player |
 
 Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, or `DataStream:WaitForStream(name, key?)` to wait for one. Indexing an unknown name errors.
@@ -90,6 +91,22 @@ DataStreamClient.StreamRemoved:Connect(function(name, key) end)
 ```
 
 - Client streams are read-only.
+- Each update from the server applies at once: listeners fire once per update and see all of it.
+- `Observe` runs now and on change, `Each` runs per entry with cleanup when the entry goes:
+
+```lua
+mine.Coins:Observe(function(coins)
+    label.Text = tostring(coins)
+end)
+
+mine.Inventory:Each(function(id, item)
+    local frame = makeItemFrame(item)
+    return function()
+        frame:Destroy()
+    end
+end)
+```
+
 - An unkeyed handle lasts the session. Listeners carry over when the player is switched to another stream with that name; while they have none it reads an empty table.
 - A stream keyed by an Instance is announced once the Instance replicates.
 
