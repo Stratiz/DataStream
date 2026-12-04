@@ -28,6 +28,7 @@ export type Options = {
     Name : string?,
     ReadOnly : boolean?,
     OnWrite : ((change : Change) -> ())?,
+    OnDestroy : (() -> ())?,
     RootMethods : { [string] : (...any) -> ...any }?,
 }
 
@@ -37,20 +38,58 @@ export type Controller = {
     -- controller:Insert(path, value) or controller:Insert(path, position, value)
     Insert : (self : Controller, path : { any }, ...any) -> (),
     Remove : (self : Controller, path : { any }, position : number?) -> any,
+    Batch : (self : Controller, fn : () -> ()) -> (),
     Destroy : (self : Controller) -> (),
 }
 
--- readOnlyFlag drops everything that writes, rootFlag adds Destroy.
+-- readOnlyFlag drops everything that writes, rootFlag adds Destroy and Batch.
 type function _Handle(value, connection, readOnlyFlag, rootFlag)
     local readOnly = readOnlyFlag:is("singleton") and readOnlyFlag:value() == true
     local isRoot = rootFlag:is("singleton") and rootFlag:value() == true
 
+    -- Type == ignores property names ({ A : number } == { B : number }), so
+    -- cache entries also match on this name aware outline, a few levels deep.
+    local function outline(t : type, depth : number) : string
+        if depth == 0 then
+            return "~"
+        end
+        if t:is("singleton") then
+            return "=" .. tostring(t:value())
+        end
+        if t:is("union") or t:is("intersection") then
+            local parts = {}
+            for _, component in t:components() do
+                table.insert(parts, outline(component, depth - 1))
+            end
+            table.sort(parts)
+            return t.tag .. "(" .. table.concat(parts, "|") .. ")"
+        end
+        if t:is("table") then
+            local parts = {}
+            for key, prop in t:properties() do
+                local fieldType = prop.read or prop.write
+                table.insert(parts, tostring(key:value()) .. ":" .. (if fieldType then outline(fieldType, depth - 1) else "?"))
+            end
+            table.sort(parts)
+            local indexer = t:indexer()
+            if indexer then
+                table.insert(parts, "[" .. outline(indexer.index, depth - 1) .. "]" .. outline(indexer.readresult, depth - 1))
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return t.tag
+    end
+
     -- Handles already built, so self-referencing data types terminate.
-    local built : { { from : type, to : type } } = {}
+    local built : { { from : type, outline : string, to : type } } = {}
     local function lookup(t : type) : type?
+        local shape = nil
         for _, entry in built do
             if entry.from == t then
-                return entry.to
+                shape = shape or outline(t, 4)
+                if entry.outline == shape then
+                    return entry.to
+                end
             end
         end
         return nil
@@ -74,6 +113,12 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
 
     local function fn(params : { type }, returns : { type }) : type
         return types.newfunction({ head = params }, { head = returns })
+    end
+
+    -- Observe and Each callbacks may return a cleanup function, or nothing.
+    local cleanup = fn({}, {})
+    local function observer(params : { type }) : type
+        return types.newfunction({ head = params }, { head = {}, tail = cleanup })
     end
 
     -- self is typed any.
@@ -102,18 +147,22 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
 
         local node = types.newtable()
         if not root then
-            table.insert(built, { from = v, to = node })
+            table.insert(built, { from = v, outline = outline(v, 4), to = node })
         end
 
         local changedArg = if isEntry then types.optional(v) else v
         node:setreadproperty(types.singleton("Get"), method({}, { v }))
         node:setreadproperty(types.singleton("Changed"), method({ fn({ changedArg, changedArg }, {}) }, { connection }))
+        node:setreadproperty(types.singleton("Observe"), method({ observer({ changedArg, types.optional(v) }) }, { connection }))
         if not readOnly then
             -- Entries under a dynamic key can be deleted by writing nil.
             node:setreadproperty(types.singleton("Set"), method({ if isEntry then types.optional(v) else v }, {}))
         end
         if root then
             node:setreadproperty(types.singleton("Destroy"), method({}, {}))
+            if not readOnly then
+                node:setreadproperty(types.singleton("Batch"), method({ fn({}, {}) }, {}))
+            end
         end
 
         local inner = withoutNil(v)
@@ -140,6 +189,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
                 local childCallback = fn({ key, element }, {})
                 node:setreadproperty(types.singleton("ChildAdded"), method({ childCallback }, { connection }))
                 node:setreadproperty(types.singleton("ChildRemoved"), method({ childCallback }, { connection }))
+                node:setreadproperty(types.singleton("Each"), method({ observer({ key, element }) }, { connection }))
 
                 if key:is("number") and not readOnly then
                     local insertAppend = method({ element }, {})
@@ -154,6 +204,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
                 local childCallback = fn({ types.string, types.unknown }, {})
                 node:setreadproperty(types.singleton("ChildAdded"), method({ childCallback }, { connection }))
                 node:setreadproperty(types.singleton("ChildRemoved"), method({ childCallback }, { connection }))
+                node:setreadproperty(types.singleton("Each"), method({ observer({ types.string, types.unknown }) }, { connection }))
             end
         end
 
