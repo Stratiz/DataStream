@@ -18,6 +18,7 @@ Server:MakeStream(PlayerDataStream, { Coins = "0", Stats = { Level = 1 }, Invent
 Server:MakeStream(PlayerDataStream, { Coins = 0 }) -- BAD: missing fields
 Server:MakeStream(5, {}) -- BAD: not a name or definition
 Server:MakeStream("Loose", {}, { Targets = player }) -- BAD: Targets is an array
+Server:MakeStream("Loose", {}, { Key = player }) -- BAD: keyed streams use MakeKeyedStream
 data.Coins = "lots" -- BAD: wrong value type
 local _s : string = data.Coins:Get() -- BAD: Get returns number
 local _missing = data.Missing -- BAD: unknown field

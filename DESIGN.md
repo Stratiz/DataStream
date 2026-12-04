@@ -11,7 +11,7 @@ on its own.
 
 | Question | Decision |
 |---|---|
-| Player and global streams | Replaced by Streams with targets, an optional `Default`, and an optional key |
+| Player and global streams | Replaced by Streams with targets and an optional `Default`; keyed streams come from `MakeKeyedStream` |
 | Per player data | A stream keyed by the player. No separate helper |
 | Local state | DataState, required directly. DataStream only replicates |
 | Same name and key twice for one player | Errors |
@@ -20,7 +20,8 @@ on its own.
 | Read / Write | `Get` / `Set`, from DataState |
 | Creating a stream | `DataStream:MakeStream(...)`. Streams are registered and shared, so no `.new` constructor (it would also reserve the name `new`) |
 | Stream cleanup hook | DataState 0.2.0 `OnDestroy` (built on branch feat/datastate-ondestroy) |
-| Instance keys that can't replicate | The server errors when a stream keyed by one (in ServerStorage, ServerScriptService, or parented to nil) targets a player. Keys still streaming in wait on the client, warning after 30 s |
+| Instance keys that can't replicate | The server errors when a stream keyed by one (in ServerStorage or ServerScriptService) targets a player. Unparented keys are allowed, since they're usually parented right after. Keys still streaming in wait on the client, warning after 30 s |
+| Keyed or unkeyed | `MakeKeyedStream(name, key, initial, options)`, not a `Key` option. A name's first stream fixes its shape for the session |
 | Client handles across resubscribes | Unkeyed handles and their listeners carry over. A same frame switch is one change |
 
 ---
@@ -43,8 +44,8 @@ red:GetTargets() --> { p2, p3 }
 red:Destroy()
 
 -- Keyed by an Instance or any other value
-local playerData = DataStream:MakeStream("PlayerData", template, { Key = player, Targets = { player } })
-local health = DataStream:MakeStream("Health", { Value = 100 }, { Key = model, Default = true })
+local playerData = DataStream:MakeKeyedStream("PlayerData", player, template, { Targets = { player } })
+local health = DataStream:MakeKeyedStream("Health", model, { Value = 100 }, { Default = true })
 
 -- A stream is a DataState state: same handles and signals
 playerData.Coins += 10
@@ -57,18 +58,23 @@ DataStream:WaitForStream("PlayerData", player)
 ```
 
 `DataStream:MakeStream(name, initial, options?)`
+`DataStream:MakeKeyedStream(name, key, initial, options?)`
 
 | Option | |
 |---|---|
 | `Targets` | Players who receive the stream |
 | `Default` | Also target every player now and every player who joins |
-| `Key` | Any value except tables and functions. Several streams can share a name with different keys |
+
+Keys are any value except tables and functions. Several streams can share a name
+with different keys.
 
 Stream methods, on top of DataState's: `AddTarget(player)`, `RemoveTarget(player)`,
 `GetTargets()`, `HasTarget(player)`, `GetKey()`, `Destroy()`.
 
 **Rules**
-- A name is either keyed or unkeyed, never both.
+- A name is either keyed or unkeyed, never both: its first stream decides, for the
+  whole session. `WaitForStream` with or without a key errors once the name's shape
+  is known and doesn't match.
 - Several server streams can share a name and key, but a player holds at most one of
   them: targeting a player who already has one errors (`AddTarget`, or `Targets` and
   `Default` at creation).
@@ -137,7 +143,7 @@ return {
 }
 
 -- Server: initial is checked against PlayerData
-local data = DataStream:MakeStream(Streams.PlayerData, template, { Key = player, Targets = { player } })
+local data = DataStream:MakeKeyedStream(Streams.PlayerData, player, template, { Targets = { player } })
 -- Client: typed, read-only
 local mine = DataStreamClient:WaitForStream(Streams.PlayerData, Players.LocalPlayer)
 ```

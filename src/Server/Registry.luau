@@ -42,19 +42,17 @@ end
 
 --= API Functions =--
 
--- Errors if the name is already used the other way (keyed vs unkeyed).
+-- A name's first stream fixes whether it's keyed; errors if this one differs.
 function Registry:Add(stream)
     local name, keyed = stream:GetName(), stream:GetKey() ~= nil
     local entry = Names[name]
-    if entry and next(entry.Streams) ~= nil and entry.Keyed ~= keyed then
-        error(string.format("stream '%s' is %s elsewhere; a name is either keyed or unkeyed",
-            name, if entry.Keyed then "keyed" else "unkeyed"), 0)
+    if entry and entry.Keyed ~= keyed then
+        error(string.format("'%s' is %s stream name", name, if entry.Keyed then "a keyed" else "an unkeyed"), 0)
     end
     if not entry then
         entry = { Keyed = keyed, Streams = {} }
         Names[name] = entry
     end
-    entry.Keyed = keyed
     entry.Streams[stream] = true
     ByEpoch[stream:GetEpoch()] = stream
 end

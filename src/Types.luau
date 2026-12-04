@@ -37,7 +37,6 @@ export type Definition<T> = { Name : string, read _Type : T }
 export type Options = {
     Targets : { Player }?,
     Default : boolean?,
-    Key : any,
 }
 
 export type StreamMethods = {
@@ -63,6 +62,7 @@ export type StreamSignal = {
 -- Generic methods take self as unknown: a self typed any stops T being inferred.
 export type Server = {
     MakeStream : <T>(self : unknown, nameOrDefinition : Definition<T> | string, initial : _NoInfer<T>, options : Options?) -> Stream<T>,
+    MakeKeyedStream : <T>(self : unknown, nameOrDefinition : Definition<T> | string, key : any, initial : _NoInfer<T>, options : Options?) -> Stream<T>,
     WaitForStream : <T>(self : unknown, nameOrDefinition : Definition<T> | string, key : any?) -> Stream<T>,
     -- DataStream.Name, DataStream.Name[key]
     [string] : any,

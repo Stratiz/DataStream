@@ -14,7 +14,7 @@ local gameData = DataStream:MakeStream("GameData", { Round = 1, Phase = "Lobby" 
 gameData.Round += 1
 
 Players.PlayerAdded:Connect(function(player)
-    local data = DataStream:MakeStream("PlayerData", { Coins = 0, Inventory = {} }, { Key = player, Targets = { player } })
+    local data = DataStream:MakeKeyedStream("PlayerData", player, { Coins = 0, Inventory = {} }, { Targets = { player } })
     data.Coins += 10
     data.Inventory:Insert("Sword")
 end)
@@ -38,12 +38,14 @@ Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, 
 ## Streams
 
 `DataStream:MakeStream(name, initial, options?)`
+`DataStream:MakeKeyedStream(name, key, initial, options?)`
+
+A keyed stream is looked up by name and key, like `DataStream.Health[npc]`. The key can be any value but a table or function, Instances included, and streams share a name with different keys.
 
 | Option | |
 |---|---|
 | `Targets` | Players who receive the stream |
 | `Default` | Also every player in the game and every player who joins |
-| `Key` | Any value but a table or function, Instances included. Streams can share a name with different keys |
 
 | Stream method | |
 |---|---|
@@ -57,7 +59,7 @@ Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, 
 
 Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, or `DataStream:WaitForStream(name, key?)` to wait for one. Indexing an unknown name errors.
 
-- A name is either keyed or unkeyed.
+- A name's first stream decides whether it's keyed, for the whole session. Making the other kind under that name errors, even after its streams are gone.
 - A player holds at most one stream per name and key. Targeting a player who already holds one errors: remove them from it first.
 - Several streams can share a name and key, like one per team. Looking those up by name errors, so keep their handles.
 - A stream keyed by an Instance is destroyed with it. One keyed by a Player is destroyed after `PlayerRemoving`, so save code there can still read it.
@@ -126,7 +128,7 @@ return {
 ```
 
 ```lua
-local data = DataStream:MakeStream(Streams.PlayerData, template, { Key = player, Targets = { player } })
+local data = DataStream:MakeKeyedStream(Streams.PlayerData, player, template, { Targets = { player } })
 data.Coins = "lots" -- type error
 
 local mine = DataStreamClient:WaitForStream(Streams.PlayerData, Players.LocalPlayer)
@@ -144,7 +146,7 @@ Values and keys can be Instances. If one hasn't replicated to a client yet, the 
 | 2.x | 3.0 |
 |---|---|
 | `MakeGlobalStream(name, schema)` | `MakeStream(name, schema, { Default = true })` |
-| `AddPlayerStreamTemplate(name, schema)` | `MakeStream(name, schema, { Key = player, Targets = { player } })` per player |
+| `AddPlayerStreamTemplate(name, schema)` | `MakeKeyedStream(name, player, schema, { Targets = { player } })` per player |
 | `MakeStreamForPlayer(name, player, data)` | Same as above |
 | `RemoveStreamForPlayer(name, player)` | `DataStream[name][player]:Destroy()` |
 | `WaitForSchema(name)` | `WaitForStream(name, key?)` |

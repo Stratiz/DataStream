@@ -21,11 +21,11 @@ local FRAMES = 300
 local rt = Runtime.new(SRC)
 local leaderboard = rt.DataStream:MakeStream("Leaderboard", {}, { Default = true })
 rt.Server.Players.PlayerAdded:Connect(function(player)
-	rt.DataStream:MakeStream("PlayerData", {
+	rt.DataStream:MakeKeyedStream("PlayerData", player, {
 		Coins = 0,
 		Stats = { Level = 1, XP = 0 },
 		Inventory = {},
-	}, { Key = player, Targets = { player } })
+	}, { Targets = { player } })
 end)
 
 local function join()

@@ -450,7 +450,7 @@ test("player keyed streams: per-player data, stream destroyed and re-made", func
 		return { Coins = 0, Stats = { Level = 1, XP = 0 }, Inventory = {} }
 	end
 	rt.Server.Players.PlayerAdded:Connect(function(player)
-		rt.DataStream:MakeStream("PlayerData", template(), { Key = player, Targets = { player } })
+		rt.DataStream:MakeKeyedStream("PlayerData", player, template(), { Targets = { player } })
 	end)
 	local a = rt.AddClient()
 	local b = rt.AddClient()
@@ -476,8 +476,8 @@ test("player keyed streams: per-player data, stream destroyed and re-made", func
 	rt.Settle()
 	check(liveCount(a, "PlayerData") == 0, "ids should clear when the stream is destroyed, have " .. liveCount(a, "PlayerData"))
 	check(a.DataStream.PlayerData[a.Player] == nil, "destroyed stream should be gone on the client")
-	rt.DataStream:MakeStream("PlayerData", { Coins = 5, Stats = { Level = 2, XP = 0 }, Inventory = {} },
-		{ Key = a.Player, Targets = { a.Player } })
+	rt.DataStream:MakeKeyedStream("PlayerData", a.Player, { Coins = 5, Stats = { Level = 2, XP = 0 }, Inventory = {} },
+		{ Targets = { a.Player } })
 	rt.Settle()
 	data[a.Player].Coins = 6
 	data[a.Player].Stats.XP = 1
@@ -780,7 +780,7 @@ test("Destroy: clients drop the stream, and the name can be made again", functio
 	verify(rt, { { Name = "Round" } })
 end)
 
-test("one stream per name and key per player; misuse errors and leaves nothing behind", function()
+test("one stream per name and key per player; a name keeps its shape; misuse errors and leaves nothing behind", function()
 	local rt = newRuntime()
 	local a = rt.AddClient()
 	rt.Settle()
@@ -795,16 +795,27 @@ test("one stream per name and key per player; misuse errors and leaves nothing b
 	end, "already holds a stream named Solo")
 	check(rt.DataStream.Solo == solo, "a failed MakeStream must not register a stream")
 
-	expectError(function() rt.DataStream:MakeStream("Team", {}, { Key = a.Player }) end, "unkeyed elsewhere")
+	expectError(function() rt.DataStream:MakeKeyedStream("Team", a.Player, {}) end, "'Team' is an unkeyed stream name")
 	expectError(function() rt.DataStream:MakeStream("MakeStream", {}) end, "DataStream has a member with that name")
-	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Bogus = true }) end, "unknown option 'Bogus'")
-	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Key = {} }) end, "can't be a table")
+	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Bogus = true }) end, "unknown stream option 'Bogus'")
+	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Key = a.Player }) end, "unknown stream option 'Key'")
+	expectError(function() rt.DataStream:MakeKeyedStream("Odd", nil, {}) end, "needs a key")
+	expectError(function() rt.DataStream:MakeKeyedStream("Odd", {}, {}) end, "can't be a table")
 	expectError(function() return rt.DataStream.Nope end, "WaitForStream")
 	expectError(function() rt.DataStream.Team = {} end, "can't assign")
 
 	-- the same key under another name, and another key under the same name, are fine
-	rt.DataStream:MakeStream("Loadout", { Slot = 1 }, { Key = a.Player, Targets = { a.Player } })
-	rt.DataStream:MakeStream("Loadout", { Slot = 2 }, { Key = "spare", Targets = { a.Player } })
+	rt.DataStream:MakeKeyedStream("Loadout", a.Player, { Slot = 1 }, { Targets = { a.Player } })
+	rt.DataStream:MakeKeyedStream("Loadout", "spare", { Slot = 2 }, { Targets = { a.Player } })
+	expectError(function() rt.DataStream:MakeStream("Loadout", {}) end, "'Loadout' is a keyed stream name")
+	expectError(function() rt.DataStream:WaitForStream("Loadout") end, "'Loadout' is a keyed stream name")
+	expectError(function() rt.DataStream:WaitForStream("Solo", "x") end, "'Solo' is an unkeyed stream name")
+
+	-- a name keeps its shape after its last stream is gone
+	local temp = rt.DataStream:MakeKeyedStream("Temp", "a", { V = 1 })
+	temp:Destroy()
+	expectError(function() rt.DataStream:MakeStream("Temp", {}) end, "'Temp' is a keyed stream name")
+	rt.DataStream:MakeKeyedStream("Temp", "b", { V = 2 })
 	red:RemoveTarget(a.Player)
 	blue:AddTarget(a.Player)
 	rt.Settle()
@@ -831,7 +842,7 @@ test("Instance keyed streams: replicated, arriving late, streamed out and back, 
 
 	-- replicated before the stream is made
 	local npc = newModel("Npc", rt.Server.ReplicatedStorage)
-	local npcHealth = rt.DataStream:MakeStream("Health", { Value = 100 }, { Key = npc, Targets = { a.Player } })
+	local npcHealth = rt.DataStream:MakeKeyedStream("Health", npc, { Value = 100 }, { Targets = { a.Player } })
 	rt.Settle()
 	local clientNpc = a.World.ReplicatedStorage:FindFirstChild("Npc")
 	check(clientNpc ~= nil and clientNpc ~= npc, "the client should have its own copy of Npc")
@@ -842,7 +853,7 @@ test("Instance keyed streams: replicated, arriving late, streamed out and back, 
 
 	-- made before its key reaches the client (Workspace doesn't replicate here)
 	local boss = newModel("Boss", rt.Server.Workspace)
-	local bossHealth = rt.DataStream:MakeStream("Health", { Value = 500 }, { Key = boss, Targets = { a.Player } })
+	local bossHealth = rt.DataStream:MakeKeyedStream("Health", boss, { Value = 500 }, { Targets = { a.Player } })
 	bossHealth.Value = 450
 	npcHealth.Target = boss
 	rt.Settle()
@@ -885,17 +896,17 @@ test("a key that never replicates errors when targeted; unparented keys are fine
 	local secret = rt.NewInstance("Folder", "Secret", rt.Server)
 	rt.SetParent(secret, rt.Server.ServerStorage)
 	expectError(function()
-		rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret, Targets = { a.Player } })
+		rt.DataStream:MakeKeyedStream("Vault", secret, { Gold = 1 }, { Targets = { a.Player } })
 	end, "never replicates to clients")
 	expectError(function()
-		rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret, Default = true })
+		rt.DataStream:MakeKeyedStream("Vault", secret, { Gold = 1 }, { Default = true })
 	end, "never replicates to clients")
-	local vault = rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret })
+	local vault = rt.DataStream:MakeKeyedStream("Vault", secret, { Gold = 1 })
 	expectError(function() vault:AddTarget(a.Player) end, "never replicates to clients")
 	check(rt.DataStream.Vault[secret] == vault, "an untargeted server only stream is fine")
 
 	local loose = rt.NewInstance("Model", "Loose", rt.Server)
-	local looseStream = rt.DataStream:MakeStream("Vault", { Gold = 2 }, { Key = loose, Targets = { a.Player } })
+	local looseStream = rt.DataStream:MakeKeyedStream("Vault", loose, { Gold = 2 }, { Targets = { a.Player } })
 	rt.Settle()
 	check(looseStream:HasTarget(a.Player), "an unparented key can be targeted")
 end)
@@ -905,7 +916,7 @@ test("Player keyed streams go when the key player leaves", function()
 	local a, b = rt.AddClient(), rt.AddClient()
 	rt.Settle()
 	-- b spectates a: keyed by a, sent to b
-	local spectate = rt.DataStream:MakeStream("Spectate", { Health = 100 }, { Key = a.Player, Targets = { b.Player } })
+	local spectate = rt.DataStream:MakeKeyedStream("Spectate", a.Player, { Health = 100 }, { Targets = { b.Player } })
 	rt.Settle()
 	check(b.DataStream.Spectate[a.Player] ~= nil, "b should see a's Spectate stream")
 	spectate.Health = 50
@@ -1189,7 +1200,7 @@ local function fuzz(seed, options)
 	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue", Roster = {} })
 	local teams = { red, blue }
 	rt.Server.Players.PlayerAdded:Connect(function(player)
-		rt.DataStream:MakeStream("Mine", { Coins = 0, Bag = {} }, { Key = player, Targets = { player } })
+		rt.DataStream:MakeKeyedStream("Mine", player, { Coins = 0, Bag = {} }, { Targets = { player } })
 	end)
 	local specs = { { Name = "Fuzz" }, { Name = "Team", Handles = teams }, { Name = "Mine", Player = true } }
 	rt.AddClient()
@@ -1285,7 +1296,7 @@ local function fuzz(seed, options)
 			local roll = rng:NextNumber()
 			if not mine then
 				log("frame", frame, "REMAKE Mine", client.UserId)
-				rt.DataStream:MakeStream("Mine", { Coins = 100, Bag = {} }, { Key = client.Player, Targets = { client.Player } })
+				rt.DataStream:MakeKeyedStream("Mine", client.Player, { Coins = 100, Bag = {} }, { Targets = { client.Player } })
 			elseif roll < 0.05 then
 				log("frame", frame, "DESTROY Mine", client.UserId)
 				mine:Destroy()

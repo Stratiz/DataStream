@@ -3,12 +3,13 @@
     Authors: Stratiz
 
     Description:
-        Server API: MakeStream, lookup by name and key, WaitForStream, and the
-        GetData remote clients fetch from.
+        Server API: MakeStream and MakeKeyedStream, lookup by name and key,
+        WaitForStream, and the GetData remote clients fetch from. A name's first
+        stream fixes whether it's keyed, for the whole session.
 
     Usage:
         local gameData = DataStream:MakeStream("GameData", { Round = 1 }, { Default = true })
-        local data = DataStream:MakeStream("PlayerData", template, { Key = player, Targets = { player } })
+        local data = DataStream:MakeKeyedStream("PlayerData", player, template, { Targets = { player } })
         DataStream.PlayerData[player].Coins += 1
 --]]
 
@@ -32,7 +33,6 @@ local WAIT_WARN_SECONDS = 5
 local OPTIONS = {
     Targets = true,
     Default = true,
-    Key = true,
 }
 
 --= Variables =--
@@ -55,6 +55,9 @@ local function NameOf(nameOrDefinition : any) : string
 end
 
 local function CheckKey(key : any)
+    if key == nil then
+        error("MakeKeyedStream needs a key; use MakeStream for an unkeyed stream", 3)
+    end
     local kind = typeof(key)
     if kind == "table" or kind == "function" or kind == "thread" or kind == "userdata" then
         error("a stream key can't be a " .. kind, 3)
@@ -64,33 +67,43 @@ local function CheckKey(key : any)
     end
 end
 
+-- A name is keyed or unkeyed from its first stream on. level points at the caller.
+local function CheckShape(name : string, isKeyed : boolean, level : number)
+    local keyed = Registry:IsKeyed(name)
+    if keyed == nil or keyed == isKeyed then
+        return
+    end
+    if keyed then
+        error(string.format("'%s' is a keyed stream name: use MakeKeyedStream, and pass a key to WaitForStream", name), level + 1)
+    end
+    error(string.format("'%s' is an unkeyed stream name: use MakeStream, and no key in WaitForStream", name), level + 1)
+end
+
+-- Called from Make, so errors point two levels up.
 local function CheckOptions(options : any)
     if options == nil then
         return {}
     end
     if type(options) ~= "table" then
-        error("MakeStream options must be a table, got " .. typeof(options), 3)
+        error("stream options must be a table, got " .. typeof(options), 4)
     end
     for key in options do
         if not OPTIONS[key] then
-            error(string.format("MakeStream: unknown option '%s'", tostring(key)), 3)
+            error(string.format("unknown stream option '%s'", tostring(key)), 4)
         end
     end
     if options.Default ~= nil and type(options.Default) ~= "boolean" then
-        error("MakeStream: option 'Default' must be a boolean", 3)
+        error("stream option 'Default' must be a boolean", 4)
     end
     if options.Targets ~= nil then
         if type(options.Targets) ~= "table" then
-            error("MakeStream: option 'Targets' must be an array of players", 3)
+            error("stream option 'Targets' must be an array of players", 4)
         end
         for _, player in options.Targets do
             if typeof(player) ~= "Instance" or not player:IsA("Player") then
-                error("MakeStream: option 'Targets' must be an array of players", 3)
+                error("stream option 'Targets' must be an array of players", 4)
             end
         end
-    end
-    if options.Key ~= nil then
-        CheckKey(options.Key)
     end
     return options
 end
@@ -117,33 +130,28 @@ end
 
 --= API Functions =--
 
-function DataStream:MakeStream(nameOrDefinition : any, initial : { [any] : any }, options : { [string] : any }?)
-    local name = NameOf(nameOrDefinition)
+-- Shared by MakeStream and MakeKeyedStream, which pass their caller's level.
+local function Make(name : string, key : any, initial : { [any] : any }, options : { [string] : any }?)
     if rawget(DataStream, name) ~= nil then
-        error(string.format("can't name a stream '%s': DataStream has a member with that name", name), 2)
+        error(string.format("can't name a stream '%s': DataStream has a member with that name", name), 3)
     end
     if type(initial) ~= "table" then
-        error("MakeStream expects a table as the initial value, got " .. typeof(initial), 2)
+        error("expected a table as the initial value, got " .. typeof(initial), 3)
     end
     local checked = CheckOptions(options)
-
-    local keyed = Registry:IsKeyed(name)
-    if keyed ~= nil and keyed ~= (checked.Key ~= nil) and #Registry:Named(name) > 0 then
-        error(string.format("stream '%s' is %s elsewhere; a name is either keyed or unkeyed",
-            name, if keyed then "keyed" else "unkeyed"), 2)
-    end
+    CheckShape(name, key ~= nil, 3)
 
     local targets = table.clone(checked.Targets or {})
     if checked.Default then
         local players = Players:GetPlayers()
         table.move(players, 1, #players, #targets + 1, targets)
-        Stream:CheckTargetable(name, checked.Key)
+        Stream:CheckTargetable(name, key)
     end
     for _, player in targets do
-        Stream:CheckTargetable(name, checked.Key, player)
+        Stream:CheckTargetable(name, key, player)
     end
 
-    local stream = Stream.new(name, checked.Key, initial)
+    local stream = Stream.new(name, key, initial)
     Registry:Add(stream)
     if checked.Default then
         Defaults[stream] = true
@@ -155,9 +163,23 @@ function DataStream:MakeStream(nameOrDefinition : any, initial : { [any] : any }
     return stream:GetHandle()
 end
 
+-- An unkeyed stream. Several can share a name; a player holds at most one.
+function DataStream:MakeStream(nameOrDefinition : any, initial : { [any] : any }, options : { [string] : any }?)
+    return Make(NameOf(nameOrDefinition), nil, initial, options)
+end
+
+-- A stream looked up by name and key: DataStream.Health[model]. Any key but a
+-- table or function; a Player or Instance key destroys the stream with it.
+function DataStream:MakeKeyedStream(nameOrDefinition : any, key : any, initial : { [any] : any }, options : { [string] : any }?)
+    local name = NameOf(nameOrDefinition)
+    CheckKey(key)
+    return Make(name, key, initial, options)
+end
+
 -- Yields until exactly one stream has this name and key, warning if that takes long.
 function DataStream:WaitForStream(nameOrDefinition : any, key : any?)
     local name = NameOf(nameOrDefinition)
+    CheckShape(name, key ~= nil, 2)
     local started, warned = os.clock(), false
     while true do
         local stream = Registry:Find(name, key)

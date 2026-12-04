@@ -23,7 +23,7 @@ local Streams = {
 
 -- server: the initial value is checked, the stream is typed
 local template : PlayerData = { Coins = 0, Stats = { Level = 1, XP = 0 }, Inventory = {}, Settings = { Music = true } }
-local data = Server:MakeStream(Streams.PlayerData, template, { Key = player, Targets = { player } })
+local data = Server:MakeKeyedStream(Streams.PlayerData, player, template, { Targets = { player } })
 local _coins : number = data.Coins:Get()
 local _level : number = data.Stats.Level:Get()
 local _music : boolean = data.Settings.Music:Get()
@@ -54,7 +54,7 @@ local _has : boolean = data:HasTarget(player)
 local _key = data:GetKey()
 
 -- an inline initial table is checked against the definition too
-local health = Server:MakeStream(Streams.Health, { Value = 100 }, { Key = model, Default = true })
+local health = Server:MakeKeyedStream(Streams.Health, model, { Value = 100 }, { Default = true })
 health.Value -= 10
 local _hp : number = health.Value:Get()
 health:Destroy()

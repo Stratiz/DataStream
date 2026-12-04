@@ -67,7 +67,7 @@ local function OnPlayerAdded(player : Player)
 
     Profiles[player] = profile
     -- Keyed by the player, so DataStream destroys it after they leave.
-    local stream = DataStream:MakeStream(STREAM_NAME, profile.Data, { Key = player, Targets = { player } })
+    local stream = DataStream:MakeKeyedStream(STREAM_NAME, player, profile.Data, { Targets = { player } })
     Streams[player] = stream
     -- Reads are frozen snapshots: keep the profile on the latest one for saves.
     stream:Changed(function(new)
