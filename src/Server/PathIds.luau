@@ -1,10 +1,10 @@
 --[[
-    DataStreamPathIds.lua
-    Stratiz
+    PathIds.luau
+    Authors: Stratiz
 
     Description:
         Per-stream path ids, so replication batches can send a number instead of
-        a full path (see DataStreamWire). Mirrors what the stream's clients know:
+        a full path (see Wire). Mirrors what the stream's clients know:
         an id is defined the first time its path is sent and freed when the data
         there goes away (nil write, parent replaced without the key, array
         shrink), so keys that come and go (UserIds, item ids) don't fill it up.
@@ -16,7 +16,8 @@
 --]]
 
 --= Root =--
-local DataStreamPathIds = { }
+local PathIds = { }
+PathIds.__index = PathIds
 
 --= Constants =--
 
@@ -98,33 +99,33 @@ end
 
 --= API Functions =--
 
-function DataStreamPathIds.new() : Dictionary
-    return {
+function PathIds.new() : Dictionary
+    return setmetatable({
         Root = {},
         NextId = 0,
         LiveCount = 0,
-    }
+    }, PathIds) :: any
 end
 
 -- Returns the id for a non-empty path if it has one, without assigning.
-function DataStreamPathIds.Lookup(dictionary : Dictionary, pathTable : {any}) : number?
-    local node = FindNode(dictionary, pathTable)
+function PathIds:Lookup(pathTable : {any}) : number?
+    local node = FindNode(self, pathTable)
     return node and node.Id
 end
 
 -- Returns (id, isNew) for a non-empty path, assigning an id on first use.
 -- Returns nil when the path can't get one; the caller sends it inline.
-function DataStreamPathIds.Intern(dictionary : Dictionary, pathTable : {any}) : (number?, boolean)
-    local existing = FindNode(dictionary, pathTable)
+function PathIds:Intern(pathTable : {any}) : (number?, boolean)
+    local existing = FindNode(self, pathTable)
     if existing and existing.Id then
         return existing.Id, false
     end
 
-    if dictionary.LiveCount >= MAX_LIVE_IDS or not IsInternable(pathTable) then
+    if self.LiveCount >= MAX_LIVE_IDS or not IsInternable(pathTable) then
         return nil, false
     end
 
-    local node = dictionary.Root
+    local node = self.Root
     for _, fragment in pathTable do
         local children = node.Children
         if not children then
@@ -140,17 +141,17 @@ function DataStreamPathIds.Intern(dictionary : Dictionary, pathTable : {any}) : 
         node = child
     end
 
-    dictionary.NextId += 1
-    dictionary.LiveCount += 1
-    node.Id = dictionary.NextId
+    self.NextId += 1
+    self.LiveCount += 1
+    node.Id = self.NextId
     return node.Id, true
 end
 
 -- Frees every id at or below pathTable whose data is gone now that value was
 -- written there (all of them when value is nil). Returns the freed ids, or nil.
 -- Cost is the number of interned paths under pathTable: one lookup for a leaf.
-function DataStreamPathIds.FreeStale(dictionary : Dictionary, pathTable : {any}, value : any) : {number}?
-    local chain = {dictionary.Root}
+function PathIds:FreeStale(pathTable : {any}, value : any) : {number}?
+    local chain = {self.Root}
     for depth, fragment in pathTable do
         local children = chain[depth].Children
         local child = children and children[fragment]
@@ -171,10 +172,10 @@ function DataStreamPathIds.FreeStale(dictionary : Dictionary, pathTable : {any},
     local frees = {}
     local isTargetEmpty
     if value == nil then
-        CollectIds(dictionary, target, frees)
+        CollectIds(self, target, frees)
         isTargetEmpty = true
     else
-        isTargetEmpty = PruneAgainst(dictionary, target, value, frees)
+        isTargetEmpty = PruneAgainst(self, target, value, frees)
     end
 
     -- Unlink the emptied target, then any ancestors it leaves empty. The root
@@ -198,8 +199,8 @@ end
 
 -- Frees ids under the indexes past length, after an array at pathTable shrank.
 -- Returns the freed ids, or nil.
-function DataStreamPathIds.FreeArrayTail(dictionary : Dictionary, pathTable : {any}, length : number) : {number}?
-    local node = FindNode(dictionary, pathTable)
+function PathIds:FreeArrayTail(pathTable : {any}, length : number) : {number}?
+    local node = FindNode(self, pathTable)
     local children = node and node.Children
     if not children then
         return nil
@@ -208,7 +209,7 @@ function DataStreamPathIds.FreeArrayTail(dictionary : Dictionary, pathTable : {a
     local frees = {}
     for key, child in children do
         if type(key) == "number" and key > length then
-            CollectIds(dictionary, child, frees)
+            CollectIds(self, child, frees)
             children[key] = nil
         end
     end
@@ -220,13 +221,13 @@ function DataStreamPathIds.FreeArrayTail(dictionary : Dictionary, pathTable : {a
 end
 
 -- Drops every id at once (the stream root was removed). NextId keeps counting.
-function DataStreamPathIds.Reset(dictionary : Dictionary)
-    dictionary.Root = {}
-    dictionary.LiveCount = 0
+function PathIds:Reset()
+    self.Root = {}
+    self.LiveCount = 0
 end
 
 -- Flat {id, path, id, path, ...} list of every live id, for GetData snapshots.
-function DataStreamPathIds.Snapshot(dictionary : Dictionary) : {any}
+function PathIds:Snapshot() : {any}
     local flat : {any} = {}
 
     local function walk(node : Node, pathTable : {any})
@@ -243,9 +244,9 @@ function DataStreamPathIds.Snapshot(dictionary : Dictionary) : {any}
         end
     end
 
-    walk(dictionary.Root, {})
+    walk(self.Root, {})
     return flat
 end
 
 --= Return Module =--
-return DataStreamPathIds
+return PathIds

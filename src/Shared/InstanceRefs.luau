@@ -1,6 +1,6 @@
 --[[
-    DataStreamInstanceRefs.lua
-    Stratiz
+    InstanceRefs.luau
+    Authors: Stratiz
 
     Description:
         Tracks Instances referenced inside stream data so clients can resolve them
@@ -14,7 +14,7 @@
 --]]
 
 --= Root =--
-local DataStreamInstanceRefs = { }
+local InstanceRefs = { }
 
 --= Roblox Services =--
 local RunService = game:GetService("RunService")
@@ -31,7 +31,7 @@ local IsServer = RunService:IsServer()
 
 --= API Functions =--
 
-DataStreamInstanceRefs.ID_ATTRIBUTE = ID_ATTRIBUTE
+InstanceRefs.ID_ATTRIBUTE = ID_ATTRIBUTE
 
 if IsServer then
     local ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -55,7 +55,7 @@ if IsServer then
     end
 
     -- Returns the ref id for an instance, assigning one on first use.
-    function DataStreamInstanceRefs:GetId(instance : Instance) : string
+    function InstanceRefs:GetId(instance : Instance) : string
         local id = instance:GetAttribute(ID_ATTRIBUTE)
         if type(id) == "string" and IdToInstance[id] == instance then
             return id
@@ -145,7 +145,7 @@ else
         registerInstance(instance)
     end
 
-    function DataStreamInstanceRefs:Resolve(id : string) : Instance?
+    function InstanceRefs:Resolve(id : string) : Instance?
         return IdToInstance[id]
     end
 
@@ -153,7 +153,7 @@ else
     -- is already resolved, and again every time it (re)appears — instances that
     -- stream out and back in arrive as new client-side objects with the same id.
     -- Returns a cancel function.
-    function DataStreamInstanceRefs:OnResolved(id : string, callback : (Instance) -> ()) : () -> ()
+    function InstanceRefs:OnResolved(id : string, callback : (Instance) -> ()) : () -> ()
         local listeners = Listeners[id]
         if not listeners then
             listeners = {}
@@ -183,4 +183,4 @@ else
 end
 
 --= Return Module =--
-return DataStreamInstanceRefs
+return InstanceRefs

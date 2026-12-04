@@ -182,6 +182,10 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			if key == "Parent" then return state.Parent end
 			if key == "ChildAdded" then return state.ChildAdded end
 			if key == "ChildRemoved" then return state.ChildRemoved end
+			if key == "Destroying" then
+				state.Destroying = state.Destroying or Signal.new()
+				return state.Destroying
+			end
 			local prop = state.Props[key]
 			if prop ~= nil then return prop end
 			for _, child in state.Children do
@@ -245,6 +249,33 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 	function Methods.GetChildren(self)
 		return table.clone(InstanceState[self].Children)
 	end
+	function Methods.IsDescendantOf(self, ancestor)
+		local cursor = InstanceState[self].Parent
+		while cursor do
+			if cursor == ancestor then return true end
+			cursor = InstanceState[cursor].Parent
+		end
+		return false
+	end
+	function Methods.GetFullName(self)
+		local names = {}
+		local cursor = self
+		while cursor and InstanceState[cursor].ClassName ~= "DataModel" do
+			table.insert(names, 1, InstanceState[cursor].Name)
+			cursor = InstanceState[cursor].Parent
+		end
+		return table.concat(names, ".")
+	end
+	function Methods.Destroy(self)
+		local state = InstanceState[self]
+		if state.Destroyed then return end
+		state.Destroyed = true
+		if state.Destroying then state.Destroying:Fire() end
+		for _, child in table.clone(state.Children) do
+			Methods.Destroy(child)
+		end
+		rt.SetParent(self, nil)
+	end
 	function Methods.IsA(self, className)
 		local own = InstanceState[self].ClassName
 		return className == own or className == "Instance"
@@ -257,6 +288,10 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		state.Attributes[name] = value
 		local signal = state.AttributeSignals[name]
 		if signal then signal:Fire() end
+		-- Attribute changes replicate, as on Roblox.
+		for _, counterpart in Replicas[self] or {} do
+			Methods.SetAttribute(counterpart, name, value)
+		end
 	end
 	function Methods.GetAttributeChangedSignal(self, name)
 		local state = InstanceState[self]
@@ -267,10 +302,6 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		end
 		return signal
 	end
-	function Methods.Destroy(self)
-		rt.SetParent(self, nil)
-	end
-
 	local function fakeTypeof(value)
 		if InstanceState[value] then return "Instance" end
 		return typeof(value)
@@ -436,6 +467,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		})
 		local replicatedStorage = service("ReplicatedStorage")
 		world.ReplicatedStorage = replicatedStorage
+		world.ServerStorage = service("ServerStorage")
+		service("ServerScriptService")
+		world.Workspace = service("Workspace")
 
 		local players, playersState = service("Players", {
 			PlayerAdded = Signal.new(),
@@ -468,13 +502,23 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 				tags[tag] = tags[tag] or {}
 				if not tags[tag][instance] then
 					tags[tag][instance] = true
+					InstanceState[instance].Tags = InstanceState[instance].Tags or {}
+					InstanceState[instance].Tags[tag] = true
 					tagSignal(added, tag):Fire(instance)
+					-- Tags replicate, as on Roblox.
+					for client, counterpart in Replicas[instance] or {} do
+						client.World.Game:GetService("CollectionService"):AddTag(counterpart, tag)
+					end
 				end
 			end,
 			RemoveTag = function(_, instance, tag)
 				if tags[tag] and tags[tag][instance] then
 					tags[tag][instance] = nil
+					if InstanceState[instance].Tags then InstanceState[instance].Tags[tag] = nil end
 					tagSignal(removed, tag):Fire(instance)
+					for client, counterpart in Replicas[instance] or {} do
+						client.World.Game:GetService("CollectionService"):RemoveTag(counterpart, tag)
+					end
 				end
 			end,
 			HasTag = function(_, instance, tag)
@@ -605,6 +649,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		end
 		Replicas[serverInstance][client] = counterpart
 		rt.SetParent(counterpart, clientParent)
+		for tag in state.Tags or {} do
+			client.World.Game:GetService("CollectionService"):AddTag(counterpart, tag)
+		end
 
 		for _, child in state.Children do
 			replicateTo(child, client)
