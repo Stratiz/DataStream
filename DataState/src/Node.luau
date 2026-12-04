@@ -13,6 +13,7 @@ local Node = {}
 --= Dependencies =--
 
 local Tree = require(script.Parent:WaitForChild("Tree"))
+local Observers = require(script.Parent:WaitForChild("Observers"))
 
 --= Constants =--
 
@@ -22,12 +23,15 @@ local METHODS = {
     Changed = true,
     ChildAdded = true,
     ChildRemoved = true,
+    Observe = true,
+    Each = true,
     Insert = true,
     Remove = true,
 }
 
 -- Only on the root handle.
 local ROOT_METHODS = {
+    Batch = true,
     Destroy = true,
 }
 
@@ -212,9 +216,17 @@ HandleMeta.__call = function(handle, self, ...)
 
     if method == "Get" then
         state:AssertAlive()
-        return ValueOf(target)
+        return state:Release(ValueOf(target))
     elseif method == "Destroy" then
         state:Destroy()
+        return
+    elseif method == "Batch" then
+        CheckWritable(state)
+        local fn = ...
+        if type(fn) ~= "function" then
+            error(string.format("%s:Batch expects a function, got %s", state:Describe({}), typeof(fn)), 2)
+        end
+        state:Batch(fn)
         return
     end
 
@@ -235,10 +247,18 @@ HandleMeta.__call = function(handle, self, ...)
     elseif method == "Remove" then
         CheckWritable(state)
         return state:Remove(path, (...))
-    elseif method == "Changed" or method == "ChildAdded" or method == "ChildRemoved" then
+    elseif method == "Changed" or method == "ChildAdded" or method == "ChildRemoved"
+        or method == "Observe" or method == "Each" then
         local callback = ...
         if type(callback) ~= "function" then
             error(string.format("%s:%s expects a function, got %s", state:Describe(path), method, typeof(callback)), 2)
+        end
+        if method == "Observe" then
+            state:AssertAlive()
+            return Observers:Observe(state, path, callback)
+        elseif method == "Each" then
+            state:AssertAlive()
+            return Observers:Each(state, path, callback)
         end
         return state:Connect(path, method, callback)
     end

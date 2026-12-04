@@ -17,7 +17,9 @@ local Signal = require(script.Parent:WaitForChild("Packages"):WaitForChild("Sign
 
 --= Types =--
 
-export type EventName = "Changed" | "ChildAdded" | "ChildRemoved"
+-- Keys is internal, for Each: (new, old, key) when one key of the table was
+-- written, or (new, old) when its keys may have changed in any way.
+export type EventName = "Changed" | "ChildAdded" | "ChildRemoved" | "Keys"
 
 type Entry = {
     Signal : any,
@@ -31,6 +33,7 @@ type ListenerNode = {
     Changed : Entry?,
     ChildAdded : Entry?,
     ChildRemoved : Entry?,
+    Keys : Entry?,
 }
 
 export type Listeners = typeof(setmetatable({} :: {
@@ -41,6 +44,7 @@ export type Listeners = typeof(setmetatable({} :: {
 
 local function IsEmpty(node : ListenerNode) : boolean
     return node.Children == nil and node.Changed == nil and node.ChildAdded == nil and node.ChildRemoved == nil
+        and node.Keys == nil
 end
 
 -- Empty nodes are unlinked so Instance keys aren't kept alive.
@@ -72,9 +76,13 @@ local function Child(value : any, key : any) : any
     return nil
 end
 
-local function DiffChildren(node : ListenerNode, oldValue : any, newValue : any)
+-- skip holds the nodes of arrays a batch ran Insert or Remove on: no child events.
+local function DiffChildren(node : ListenerNode, oldValue : any, newValue : any, skip : { [ListenerNode] : boolean }?)
     local removedEntry, addedEntry = node.ChildRemoved, node.ChildAdded
     if not removedEntry and not addedEntry then
+        return
+    end
+    if skip and skip[node] then
         return
     end
 
@@ -97,7 +105,7 @@ local function DiffChildren(node : ListenerNode, oldValue : any, newValue : any)
     end
 end
 
-local function Descend(node : ListenerNode, oldValue : any, newValue : any)
+local function Descend(node : ListenerNode, oldValue : any, newValue : any, skip : { [ListenerNode] : boolean }?)
     local children = node.Children
     if not children then
         return
@@ -108,14 +116,35 @@ local function Descend(node : ListenerNode, oldValue : any, newValue : any)
         local oldChild, newChild = Child(oldValue, key), Child(newValue, key)
         if not rawequal(oldChild, newChild) then
             Fire(child.Changed, newChild, oldChild)
-            DiffChildren(child, oldChild, newChild)
-            Descend(child, oldChild, newChild)
+            DiffChildren(child, oldChild, newChild, skip)
+            Fire(child.Keys, newChild, oldChild)
+            Descend(child, oldChild, newChild, skip)
         end
     end
 end
 
+-- The listener nodes at these paths, where they exist.
+local function NodesAt(root : ListenerNode, paths : { { any } }) : { [ListenerNode] : boolean }?
+    local found = nil
+    for _, path in paths do
+        local node : ListenerNode? = root
+        for _, key in path do
+            local children = (node :: ListenerNode).Children
+            node = children and children[key]
+            if not node then
+                break
+            end
+        end
+        if node then
+            found = found or {}
+            found[node] = true
+        end
+    end
+    return found
+end
+
 local function DestroyNode(node : ListenerNode)
-    for _, event in { "Changed", "ChildAdded", "ChildRemoved" } do
+    for _, event in { "Changed", "ChildAdded", "ChildRemoved", "Keys" } do
         local entry = (node :: any)[event] :: Entry?
         if entry then
             for connection in table.clone(entry.Connections) do
@@ -187,9 +216,11 @@ function Listeners:Connect(path : { any }, event : EventName, callback : (...any
     return connection
 end
 
--- For Insert and Remove, path is the array, which gets no child events.
-function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArrayOp : boolean)
+-- For Insert and Remove, path is the array, which gets no child events. A
+-- batch dispatches from the root, with the paths it ran Insert or Remove on.
+function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArrayOp : boolean, arrayOpPaths : { { any } }?)
     local node : ListenerNode = self._root
+    local skip = if arrayOpPaths and #arrayOpPaths > 0 then NodesAt(node, arrayOpPaths) else nil
     local oldValue, newValue = oldRoot, newRoot
     local depth = #path
 
@@ -211,6 +242,9 @@ function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArra
             elseif newChild == nil and oldChild ~= nil then
                 Fire(node.ChildRemoved, key, oldChild)
             end
+            if (oldChild == nil) ~= (newChild == nil) then
+                Fire(node.Keys, newValue, oldValue, key)
+            end
         end
 
         local children = node.Children
@@ -222,9 +256,12 @@ function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArra
     end
 
     if not isArrayOp then
-        DiffChildren(node, oldValue, newValue)
+        DiffChildren(node, oldValue, newValue, skip)
     end
-    Descend(node, oldValue, newValue)
+    if not rawequal(oldValue, newValue) then
+        Fire(node.Keys, newValue, oldValue)
+    end
+    Descend(node, oldValue, newValue, skip)
 end
 
 function Listeners:Destroy()

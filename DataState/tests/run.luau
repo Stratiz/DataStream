@@ -778,6 +778,221 @@ test("options are validated", function()
     end, "expects a table")
 end)
 
+------------------------------------------------------------------ batches
+
+test("Batch: listeners fire once, from the values before it, and see all of it", function()
+    local log = {}
+    local ui = DataState.new({ Coins = 0, Gems = 0, Stats = { Level = 1 } })
+    listen(log, ui, "root", { "Changed" })
+    listen(log, ui.Coins, "coins", { "Changed" })
+    local gemsSeen = nil
+    ui.Coins:Changed(function()
+        gemsSeen = ui.Gems:Get()
+    end)
+
+    ui:Batch(function()
+        ui.Coins = 5
+        ui.Gems = 3
+        ui.Coins += 1
+        ui.Stats.Level = 2
+        check(#log == 0, "no listener should run inside the batch")
+    end)
+
+    check(#log == 2, "expected one root and one Coins Changed, got:\n        " .. describeLog(log))
+    check(log[1].Label == "root" and log[1].B.Coins == 0 and log[1].A.Coins == 6 and log[1].A.Gems == 3, "root Changed values")
+    check(log[2].Label == "coins" and log[2].A == 6 and log[2].B == 0, "Coins Changed should be 0 -> 6")
+    check(gemsSeen == 3, "a listener should see the whole batch, Gems was " .. tostring(gemsSeen))
+end)
+
+test("Batch: OnWrite sees each change in order when it ends", function()
+    local writes = {}
+    local ui = DataState.new({ Coins = 0, List = {} }, {
+        OnWrite = function(change)
+            table.insert(writes, change)
+        end,
+    })
+    ui:Batch(function()
+        ui.Coins = 1
+        ui.List:Insert("a")
+        ui.Coins = 2
+        check(#writes == 0, "OnWrite should wait for the batch to end")
+    end)
+    check(#writes == 3, "expected 3 changes, got " .. #writes)
+    check(writes[1].Value == 1 and writes[2].Op == "Insert" and writes[3].Value == 2, "changes in order")
+end)
+
+test("Batch: reads inside are frozen snapshots and everything is frozen after", function()
+    local ui = DataState.new({ Stats = { Level = 1, XP = 0 }, List = { { Id = 1 } } })
+    local snapshot, removed
+    ui:Batch(function()
+        ui.Stats.Level = 2
+        snapshot = ui.Stats:Get()
+        check(table.isfrozen(snapshot) and snapshot.Level == 2, "a read inside a batch should be frozen")
+        ui.Stats.Level = 3
+        ui.List[1].Id = 2
+        removed = ui.List:Remove(1)
+    end)
+    check(snapshot.Level == 2, "an earlier read must not change")
+    check(ui.Stats.Level:Get() == 3, "the later write should land")
+    check(table.isfrozen(removed) and removed.Id == 2, "Remove should return a frozen value")
+    check(table.isfrozen(ui:Get()) and table.isfrozen(ui.Stats:Get()) and table.isfrozen(ui.List:Get()),
+        "tables should be frozen after the batch")
+end)
+
+test("Batch: an error or a yield applies nothing", function()
+    local log, writes = {}, 0
+    local ui = DataState.new({ Coins = 0 }, {
+        OnWrite = function()
+            writes += 1
+        end,
+    })
+    listen(log, ui.Coins, "coins")
+    expectError(function()
+        ui:Batch(function()
+            ui.Coins = 5
+            error("boom")
+        end)
+    end, "boom")
+    expectError(function()
+        ui:Batch(function()
+            ui.Coins = 6
+            task.wait()
+        end)
+    end, "can't yield")
+    check(ui.Coins:Get() == 0 and #log == 0 and writes == 0, "nothing should be applied")
+    ui.Coins = 1
+    check(ui.Coins:Get() == 1 and #log == 1, "the state should work normally afterwards")
+end)
+
+test("Batch: nested batches join, Insert and Remove fire no child events", function()
+    local log = {}
+    local ui = DataState.new({ List = { "a" }, Map = {} })
+    listen(log, ui.List, "list")
+    listen(log, ui.Map, "map", { "ChildAdded" })
+    ui:Batch(function()
+        ui.List:Insert("b")
+        ui:Batch(function()
+            ui.List:Insert("c")
+            ui.Map.X = 1
+        end)
+        check(#log == 0, "the inner batch should wait for the outer one")
+        ui.List:Remove(1)
+    end)
+    check(#log == 2, "expected List Changed and Map ChildAdded, got:\n        " .. describeLog(log))
+    local list = if log[1].Label == "list" then log[1] else log[2]
+    local map = if log[1].Label == "map" then log[1] else log[2]
+    check(list.Event == "Changed" and deepEqual(list.A, { "b", "c" }) and deepEqual(list.B, { "a" }), "List Changed values")
+    check(map.Event == "ChildAdded" and map.A == "X", "Map ChildAdded")
+end)
+
+test("Batch: listeners writing back run after the batch, read-only needs the controller", function()
+    local ui = DataState.new({ Coins = 0 })
+    ui.Coins:Changed(function(new)
+        if new > 100 then
+            ui.Coins = 100
+        end
+    end)
+    ui:Batch(function()
+        ui.Coins = 150
+    end)
+    check(ui.Coins:Get() == 100, "the clamp should hold")
+
+    local mirror, controller = DataState.new({ A = 1 }, { ReadOnly = true })
+    expectError(function()
+        mirror:Batch(function() end)
+    end, "read-only")
+    controller:Batch(function()
+        controller:Set({ "A" }, 2)
+        controller:Set({ "B" }, 3)
+    end)
+    check(mirror.A:Get() == 2 and mirror.B:Get() == 3, "controller batch")
+end)
+
+------------------------------------------------------------------ observers
+
+test("Observe: now, on every change, cleanup before the next call and on disconnect", function()
+    local log = {}
+    local ui = DataState.new({ Coins = 1 })
+    local connection = ui.Coins:Observe(function(value, old)
+        table.insert(log, string.format("run %s %s", tostring(value), tostring(old)))
+        return function()
+            table.insert(log, "cleanup " .. tostring(value))
+        end
+    end)
+    ui.Coins = 2
+    ui:Batch(function()
+        ui.Coins = 3
+        ui.Coins = 4
+    end)
+    connection:Disconnect()
+    ui.Coins = 5
+    local expected = { "run 1 nil", "cleanup 1", "run 2 1", "cleanup 2", "run 4 2", "cleanup 4" }
+    check(deepEqual(log, expected), "got " .. show(log))
+
+    local seen = {}
+    ui.Missing:Observe(function(value)
+        table.insert(seen, value == nil and "nil" or value.X)
+    end)
+    ui.Missing = { X = 1 }
+    check(deepEqual(seen, { "nil", 1 }), "a missing path observes nil, then the value: " .. show(seen))
+end)
+
+test("Each: per key now and as keys come and go, cleanup when they go", function()
+    local log = {}
+    local ui = DataState.new({ Inventory = { Sword = { Durability = 1 } } })
+    local connection = ui.Inventory:Each(function(key, value)
+        table.insert(log, "add " .. key)
+        return function()
+            table.insert(log, "remove " .. key)
+        end
+    end)
+    ui.Inventory.Shield = { Durability = 5 }
+    ui.Inventory.Shield.Durability = 4
+    ui.Inventory.Sword = nil
+    ui.Inventory = { Shield = { Durability = 4 }, Bow = { Durability = 9 } }
+    connection:Disconnect()
+    ui.Inventory.Axe = {}
+    local expected = { "add Sword", "add Shield", "remove Sword", "add Bow" }
+    for index, line in expected do
+        check(log[index] == line, "step " .. index .. ": expected " .. line .. ", got " .. show(log))
+    end
+    check(#log == 6 and table.find(log, "remove Shield") and table.find(log, "remove Bow"),
+        "disconnect should clean up the rest: " .. show(log))
+end)
+
+test("Each: arrays go by index through Insert, Remove, replace and removal", function()
+    local live = {}
+    local ui = DataState.new({ List = { "a", "b" } })
+    ui.List:Each(function(index)
+        live[index] = true
+        return function()
+            live[index] = nil
+        end
+    end)
+    local function keys()
+        local list = {}
+        for index in live do
+            table.insert(list, index)
+        end
+        table.sort(list)
+        return table.concat(list, ",")
+    end
+    check(keys() == "1,2", "start: " .. keys())
+    ui.List:Insert("c")
+    check(keys() == "1,2,3", "after Insert: " .. keys())
+    ui.List:Remove(1)
+    check(keys() == "1,2", "after Remove: " .. keys())
+    ui:Batch(function()
+        ui.List:Insert(1, "z")
+        ui.List:Insert("y")
+    end)
+    check(keys() == "1,2,3,4", "after a batch: " .. keys())
+    ui.List = { "only" }
+    check(keys() == "1", "after replace: " .. keys())
+    ui.List = nil
+    check(keys() == "", "after removal: " .. keys())
+end)
+
 ------------------------------------------------------------------ fuzzer
 
 -- Applies random operations to a DataState and to a plain mutable model, and
@@ -953,6 +1168,20 @@ local function runSeed(seed, steps)
                 table.insert(events, { Listener = listener, Event = event, A = a, B = b, Order = #events + 1 })
             end))
         end
+        if random:NextInteger(1, 3) == 1 then
+            listener.Live = {}
+            listener.Observed = { Value = nil }
+            local node = handleAt(state, path)
+            table.insert(listener.Connections, node:Each(function(key)
+                listener.Live[key] = true
+                return function()
+                    listener.Live[key] = nil
+                end
+            end))
+            table.insert(listener.Connections, node:Observe(function(value)
+                listener.Observed.Value = value
+            end))
+        end
         table.insert(listeners, listener)
     end
 
@@ -960,28 +1189,8 @@ local function runSeed(seed, steps)
         addListener()
     end
 
-    for step = 1, steps do
-        -- Churn listeners.
-        if random:NextInteger(1, 4) == 1 then
-            addListener()
-        end
-        if #listeners > 0 and random:NextInteger(1, 5) == 1 then
-            local listener = table.remove(listeners, random:NextInteger(1, #listeners))
-            for _, connection in listener.Connections do
-                connection:Disconnect()
-            end
-        end
-
-        -- Snapshot what each listener's path holds before the operation.
-        for _, listener in listeners do
-            local value = modelGet(model, listener.Path)
-            listener.BeforeRef, listener.BeforeCopy = value, copyDeep(value)
-        end
-
-        if OPTIONS.trace then
-            print(string.format("step %d  model %s", step, show(model)))
-        end
-
+    -- Picks one operation and applies it to the model and the state.
+    local function randomOp(step)
         -- Pick and apply an operation to both.
         local paths = collectPaths(model, random)
         local roll = random:NextInteger(1, 10)
@@ -1078,9 +1287,76 @@ local function runSeed(seed, steps)
                 op = { Kind = "NoOp" }
             end
         end
-        table.insert(history, op)
+        return op
+    end
+
+
+    for step = 1, steps do
+        -- Churn listeners.
+        if random:NextInteger(1, 4) == 1 then
+            addListener()
+        end
+        if #listeners > 0 and random:NextInteger(1, 5) == 1 then
+            local listener = table.remove(listeners, random:NextInteger(1, #listeners))
+            for _, connection in listener.Connections do
+                connection:Disconnect()
+            end
+        end
+
+        -- Snapshot what each listener's path holds before the operation.
+        for _, listener in listeners do
+            local value = modelGet(model, listener.Path)
+            listener.BeforeRef, listener.BeforeCopy = value, copyDeep(value)
+        end
+
         if OPTIONS.trace then
-            print(string.format("        %s %s pos=%s value=%s", op.Kind, pathText(op.Path or {}), tostring(op.Position), show(op.Value)))
+            print(string.format("step %d  model %s", step, show(model)))
+        end
+
+        -- One operation, or a batch of them through a handle or the controller.
+        local ops = {}
+        local reads = {}
+        local batched = random:NextInteger(1, 4) == 1
+        if batched then
+            local count = random:NextInteger(2, 5)
+            local viaController = random:NextInteger(1, 2) == 1
+            local function body()
+                for _ = 1, count do
+                    table.insert(ops, randomOp(step))
+                    -- A read inside the batch must be a snapshot that never changes.
+                    if random:NextInteger(1, 3) == 1 then
+                        local readPaths = collectPaths(model, random)
+                        local path = readPaths[random:NextInteger(1, #readPaths)]
+                        local ok, value = pcall(function()
+                            return handleAt(state, path):Get()
+                        end)
+                        if ok then
+                            table.insert(reads, { Path = path, Value = value, Copy = copyDeep(value) })
+                        end
+                    end
+                end
+            end
+            if viaController then
+                controller:Batch(body)
+            else
+                state:Batch(body)
+            end
+        else
+            table.insert(ops, randomOp(step))
+        end
+        for _, op in ops do
+            table.insert(history, op)
+        end
+        local op = ops[#ops]
+        for _, read in reads do
+            check(deepEqual(read.Value, read.Copy) and (type(read.Value) ~= "table" or table.isfrozen(read.Value)),
+                string.format("seed %d step %d: a read inside a batch changed or isn't frozen", seed, step))
+        end
+        if OPTIONS.trace then
+            for _, traced in ops do
+                print(string.format("        %s%s %s pos=%s value=%s", if batched then "batch " else "", traced.Kind,
+                    pathText(traced.Path or {}), tostring(traced.Position), show(traced.Value)))
+            end
         end
 
         -- The state must equal the model.
@@ -1093,7 +1369,61 @@ local function runSeed(seed, steps)
             table.insert(expected, { Listener = listener, Event = event, A = a, B = b })
         end
         local active = op.Kind == "Set" or op.Kind == "Insert" or op.Kind == "Remove"
-        if active and not op.NoOp then
+        if batched then
+            -- One dispatch from the values before the batch: a table changed if a
+            -- write landed at or under it or it was replaced; anything else if its
+            -- value differs. Arrays the batch ran Insert or Remove on get no child events.
+            local changing, arrayOps = {}, {}
+            for _, batchOp in ops do
+                local kind = batchOp.Kind
+                if (kind == "Set" or kind == "Insert" or kind == "Remove") and not batchOp.NoOp then
+                    table.insert(changing, batchOp)
+                    if kind ~= "Set" then
+                        table.insert(arrayOps, batchOp.Path)
+                    end
+                end
+            end
+            for _, listener in listeners do
+                local path = listener.Path
+                local afterRef = modelGet(model, path)
+                local wrote, replaced = false, false
+                for _, batchOp in changing do
+                    if isPrefix(path, batchOp.Path) then
+                        wrote = true
+                    elseif isPrefix(batchOp.Path, path) then
+                        replaced = true
+                    end
+                end
+                local changed
+                if type(listener.BeforeRef) == "table" or type(afterRef) == "table" then
+                    changed = wrote or (replaced and not sameValue(listener.BeforeRef, afterRef))
+                else
+                    changed = listener.BeforeRef ~= afterRef
+                end
+                if changed then
+                    local afterCopy = copyDeep(afterRef)
+                    expect(listener, "Changed", afterCopy, listener.BeforeCopy)
+                    local skipped = false
+                    for _, arrayPath in arrayOps do
+                        skipped = skipped or (#arrayPath == #path and isPrefix(arrayPath, path))
+                    end
+                    if not skipped then
+                        local oldTable = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy else {}
+                        local newTable = if type(afterCopy) == "table" then afterCopy else {}
+                        for key, child in oldTable do
+                            if newTable[key] == nil then
+                                expect(listener, "ChildRemoved", key, child)
+                            end
+                        end
+                        for key, child in newTable do
+                            if oldTable[key] == nil then
+                                expect(listener, "ChildAdded", key, child)
+                            end
+                        end
+                    end
+                end
+            end
+        elseif active and not op.NoOp then
             local target = op.Path
             local isArrayOp = op.Kind ~= "Set"
             for _, listener in listeners do
@@ -1170,8 +1500,8 @@ local function runSeed(seed, steps)
             for _, entry in unmatched do
                 table.insert(lines, "extra    " .. pathText(entry.Listener.Path) .. " " .. entry.Event .. "(" .. show(entry.A) .. ", " .. show(entry.B) .. ")")
             end
-            error(string.format("seed %d step %d (%s %s): wrong events\n        %s", seed, step, op.Kind,
-                pathText(op.Path or {}), table.concat(lines, "\n        ")), 0)
+            error(string.format("seed %d step %d (%s%s %s): wrong events\n        %s", seed, step,
+                if batched then "batch ending " else "", op.Kind, pathText(op.Path or {}), table.concat(lines, "\n        ")), 0)
         end
 
         -- Order: a value's Changed comes after its ancestors' Changed, and its
@@ -1192,6 +1522,22 @@ local function runSeed(seed, steps)
                         error(string.format("seed %d step %d: %s child event fired before its Changed", seed, step,
                             pathText(first.Listener.Path)), 0)
                     end
+                end
+            end
+        end
+
+        for _, listener in listeners do
+            if listener.Live then
+                local value = modelGet(model, listener.Path)
+                local where = string.format("seed %d step %d: %s", seed, step, pathText(listener.Path))
+                check(deepEqual(listener.Observed.Value, value), where .. " Observe holds " .. show(listener.Observed.Value)
+                    .. ", model " .. show(value))
+                local keys = if type(value) == "table" then value else {}
+                for key in keys do
+                    check(listener.Live[key], where .. " Each is missing key " .. tostring(key))
+                end
+                for key in listener.Live do
+                    check(keys[key] ~= nil, where .. " Each still has key " .. tostring(key))
                 end
             end
         end

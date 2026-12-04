@@ -36,9 +36,27 @@ print(ui.Tab:Get()) --> Shop
 | `node:Changed(fn(new, old))` | Value changed |
 | `node:ChildAdded(fn(key, value))` | Key added to the table |
 | `node:ChildRemoved(fn(key, oldValue))` | Key removed from the table |
+| `node:Observe(fn(value, old))` | Called now, then on every change |
+| `node:Each(fn(key, value))` | Called per key now and per key added later |
+| `state:Batch(fn)` | Root only. Writes inside `fn` apply together |
 | `state:Destroy()` | Root only. Disconnects everything, later use errors |
 
-Listener methods return a connection with `Disconnect()`.
+Listener methods return a connection with `Disconnect()`. `Observe` and `Each` callbacks can return a cleanup function: `Observe` runs it before the next call, `Each` when that key goes, both on disconnect.
+
+```lua
+ui.Coins:Observe(function(coins)
+    label.Text = tostring(coins)
+end)
+
+ui.Toasts:Each(function(index, toast)
+    local frame = makeToast(toast)
+    return function()
+        frame:Destroy()
+    end
+end)
+```
+
+`Each` goes by key, and arrays by index: `Insert` adds the last index, `Remove` drops it. A key whose value changes keeps its call; observe `ui.Toasts[index]` inside it to follow the value.
 
 | Option | |
 |---|---|
@@ -60,6 +78,22 @@ Listener methods return a connection with `Disconnect()`.
 - Method names aren't reserved. `node.Get` is a data key until you call it.
 - Call methods with `:`. Store values, not handles: `ui.A = ui.B:Get()`.
 
+## Batches
+
+```lua
+ui:Batch(function()
+    for id in ui.Scores:Get() do
+        ui.Scores[id]:Set(0)
+    end
+    ui.Round += 1
+end)
+```
+
+- Each table is copied once per batch however many writes touch it, so many writes into a big table stay cheap.
+- When the batch ends, `OnWrite` sees every change in order, then listeners fire once each with the value from before the batch. A listener sees the whole batch applied.
+- `Get` inside a batch still returns a frozen snapshot.
+- If `fn` errors or yields, nothing is applied. A batch inside a batch joins it.
+
 ## Read-only states
 
 ```lua
@@ -71,7 +105,7 @@ state.Phase = "Playing" -- error: read-only
 controller:Set({ "Phase" }, "Playing")
 ```
 
-The controller has `Get(path)`, `Set(path, value)`, `Insert(path, position?, value)`, `Remove(path, position?)` and `Destroy()`. Paths are arrays of keys. Tables passed to it are frozen in place instead of copied.
+The controller has `Get(path)`, `Set(path, value)`, `Insert(path, position?, value)`, `Remove(path, position?)`, `Batch(fn)` and `Destroy()`. Paths are arrays of keys. Tables passed to it are frozen in place instead of copied. Inside a batch, `controller:Get` can return a table the batch is still writing: don't keep it.
 
 ## Types
 

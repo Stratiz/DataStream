@@ -37,6 +37,14 @@ mirror.Inventory:Insert({ Id = 1 }) -- BAD: no Insert on read-only
 
 ui.Scores["a"] = 3 -- LIMIT: write entries with ui.Scores["a"]:Set(3)
 
+ui.Coins:Observe(function(value) local _s : string = value end) -- BAD: value is a number
+ui.Coins:Observe(function() return 5 end) -- BAD: return a cleanup function or nothing
+ui.Inventory:Each(function(index : string) end) -- BAD: array keys are numbers
+ui.Coins:Each(function() end) -- BAD: Each needs a table
+ui:Batch(5) -- BAD: Batch takes a function
+ui.Nested:Batch(function() end) -- BAD: Batch is on the root only
+mirror:Batch(function() end) -- BAD: no Batch on read-only states
+
 type Profile = { Stats : { Level : number }, Inventory : { { Id : number } } }
 local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {} })
 local _id = profile.Stats.Id -- BAD: Stats has Level, not Inventory's Id
