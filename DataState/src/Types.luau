@@ -38,10 +38,11 @@ export type Controller = {
     -- controller:Insert(path, value) or controller:Insert(path, position, value)
     Insert : (self : Controller, path : { any }, ...any) -> (),
     Remove : (self : Controller, path : { any }, position : number?) -> any,
+    Batch : (self : Controller, fn : () -> ()) -> (),
     Destroy : (self : Controller) -> (),
 }
 
--- readOnlyFlag drops everything that writes, rootFlag adds Destroy.
+-- readOnlyFlag drops everything that writes, rootFlag adds Destroy and Batch.
 type function _Handle(value, connection, readOnlyFlag, rootFlag)
     local readOnly = readOnlyFlag:is("singleton") and readOnlyFlag:value() == true
     local isRoot = rootFlag:is("singleton") and rootFlag:value() == true
@@ -114,6 +115,12 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
         return types.newfunction({ head = params }, { head = returns })
     end
 
+    -- Observe and Each callbacks may return a cleanup function, or nothing.
+    local cleanup = fn({}, {})
+    local function observer(params : { type }) : type
+        return types.newfunction({ head = params }, { head = {}, tail = cleanup })
+    end
+
     -- self is typed any.
     local function method(params : { type }, returns : { type }) : type
         local head = { types.any }
@@ -146,12 +153,16 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
         local changedArg = if isEntry then types.optional(v) else v
         node:setreadproperty(types.singleton("Get"), method({}, { v }))
         node:setreadproperty(types.singleton("Changed"), method({ fn({ changedArg, changedArg }, {}) }, { connection }))
+        node:setreadproperty(types.singleton("Observe"), method({ observer({ changedArg, types.optional(v) }) }, { connection }))
         if not readOnly then
             -- Entries under a dynamic key can be deleted by writing nil.
             node:setreadproperty(types.singleton("Set"), method({ if isEntry then types.optional(v) else v }, {}))
         end
         if root then
             node:setreadproperty(types.singleton("Destroy"), method({}, {}))
+            if not readOnly then
+                node:setreadproperty(types.singleton("Batch"), method({ fn({}, {}) }, {}))
+            end
         end
 
         local inner = withoutNil(v)
@@ -178,6 +189,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
                 local childCallback = fn({ key, element }, {})
                 node:setreadproperty(types.singleton("ChildAdded"), method({ childCallback }, { connection }))
                 node:setreadproperty(types.singleton("ChildRemoved"), method({ childCallback }, { connection }))
+                node:setreadproperty(types.singleton("Each"), method({ observer({ key, element }) }, { connection }))
 
                 if key:is("number") and not readOnly then
                     local insertAppend = method({ element }, {})
@@ -192,6 +204,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
                 local childCallback = fn({ types.string, types.unknown }, {})
                 node:setreadproperty(types.singleton("ChildAdded"), method({ childCallback }, { connection }))
                 node:setreadproperty(types.singleton("ChildRemoved"), method({ childCallback }, { connection }))
+                node:setreadproperty(types.singleton("Each"), method({ observer({ types.string, types.unknown }) }, { connection }))
             end
         end
 

@@ -4,7 +4,8 @@
 
     Description:
         Copy-on-write helpers for frozen data trees. A write clones the tables
-        along its path and shares everything else.
+        along its path and shares everything else. Inside a batch, tables the
+        batch already cloned (owned) are written in place and frozen at the end.
 --]]
 
 --= Root =--
@@ -61,6 +62,16 @@ local function CopyAndFreeze(value : any, isHandle : IsHandle, seen : { [any] : 
     end
 
     MarkFrozen(copy)
+    return copy
+end
+
+-- owned tables are the batch's own clones: writable until frozen.
+local function Own(target : { [any] : any }, owned : { [any] : boolean }) : { [any] : any }
+    if owned[target] then
+        return target
+    end
+    local copy = table.clone(target)
+    owned[copy] = true
     return copy
 end
 
@@ -132,6 +143,63 @@ function Tree:SetAt(root : { [any] : any }, path : Path, value : any) : ({ [any]
         child = clone
     end
     return child, oldValue
+end
+
+-- SetAt for a batch: tables on the path are cloned once, into owned, and
+-- written in place after that. Same returns as SetAt.
+function Tree:SetOwned(root : { [any] : any }, path : Path, value : any, owned : { [any] : boolean }) : ({ [any] : any }?, any, number?)
+    local length = #path
+    local current = root
+    for index = 1, length - 1 do
+        local nextValue = rawget(current, path[index])
+        if type(nextValue) ~= "table" then
+            return nil, nil, index
+        end
+        current = nextValue
+    end
+
+    local oldValue = rawget(current, path[length])
+    if rawequal(oldValue, value) then
+        return root, oldValue
+    end
+
+    -- An owned table's ancestors are owned too, so this stops copying early.
+    local newRoot = Own(root, owned)
+    current = newRoot
+    for index = 1, length - 1 do
+        local key = path[index]
+        local child = rawget(current, key)
+        if not owned[child] then
+            child = Own(child, owned)
+            rawset(current, key, child)
+        end
+        current = child
+    end
+    rawset(current, path[length], value)
+    return newRoot, oldValue
+end
+
+-- A value read during a batch: freezes it if the batch owns it, with the owned
+-- tables under it, so the reader's snapshot never changes. A later write copies again.
+function Tree:Release(value : any, owned : { [any] : boolean })
+    if type(value) ~= "table" or not owned[value] then
+        return
+    end
+    owned[value] = nil
+    for _, child in next, value do
+        if type(child) == "table" and owned[child] then
+            Tree:Release(child, owned)
+        end
+    end
+    MarkFrozen(value)
+end
+
+-- Ends a batch: every owned table is frozen.
+function Tree:SealAll(owned : { [any] : boolean })
+    for target in owned do
+        MarkFrozen(target)
+    end
+    table.clear(owned)
 end
 
 -- Freezes a freshly built table and marks it as frozen all the way down.

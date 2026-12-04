@@ -86,6 +86,29 @@ local treeInitial : Tree = { Name = "root", Children = {} }
 local tree : DataState.State<Tree> = DataState.new(treeInitial)
 local _leaf : string = tree.Children[1].Children[2].Name:Get()
 
+-- Observe, Each and Batch
+local _observing = ui.Coins:Observe(function(value, old)
+    local _v : number = value
+    local _o : number? = old
+end)
+ui.Nested.Deep:Observe(function(deep)
+    local _value : number = deep.Value
+    return function() end
+end)
+ui.Inventory:Each(function(index, item)
+    local _i : number = index
+    local _itemId : number = item.Id
+    return function() end
+end)
+ui.ByName:Each(function(name, item)
+    local _n : string = name
+    local _d : number = item.Durability
+end)
+ui:Batch(function()
+    ui.Coins += 1
+    ui.MenuOpen = true
+end)
+
 -- tables whose fields differ only by name keep their own handles
 type Profile = { Stats : { Level : number }, Inventory : { { Id : number } }, Deep : { A : { X : number }, B : { Y : number } } }
 local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {}, Deep = { A = { X = 1 }, B = { Y = 2 } } })

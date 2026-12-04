@@ -4,7 +4,8 @@
 
     Description:
         Privileged writes to one state. Ignores ReadOnly and freezes tables in
-        place instead of copying them.
+        place instead of copying them. Get is raw: inside a batch it can return
+        tables the batch is still writing, so don't keep them.
 --]]
 
 --= Root =--
@@ -62,6 +63,14 @@ end
 
 function Controller:Remove(path : { any }, position : number?) : any
     return self._state:Remove(CheckPath(path), position)
+end
+
+-- Writes inside fn are applied together; see the README's Batch section.
+function Controller:Batch(fn : () -> ())
+    if type(fn) ~= "function" then
+        error("controller:Batch expects a function, got " .. typeof(fn), 2)
+    end
+    self._state:Batch(fn)
 end
 
 function Controller:Destroy()

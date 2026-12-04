@@ -8,6 +8,6 @@
   "name": "DataState",
   "platform": "roblox",
   "root": "src/init.luau",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "visibility": "public"
 }
