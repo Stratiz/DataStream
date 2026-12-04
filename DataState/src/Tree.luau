@@ -81,18 +81,18 @@ end
 --= API Functions =--
 
 -- Deep copy with every table frozen. Tables read from a state are shared as is.
-function Tree.Ingest(value : any, isHandle : IsHandle) : any
+function Tree:Ingest(value : any, isHandle : IsHandle) : any
     return CopyAndFreeze(value, isHandle, {})
 end
 
 -- Freezes value in place. The caller must not modify it afterwards.
-function Tree.Adopt(value : any, isHandle : IsHandle) : any
+function Tree:Adopt(value : any, isHandle : IsHandle) : any
     FreezeInPlace(value, isHandle, {})
     return value
 end
 
 -- Raw reads, so a stored table's metatable never affects paths.
-function Tree.GetAt(root : any, path : Path, length : number?) : any
+function Tree:GetAt(root : any, path : Path, length : number?) : any
     local current = root
     for index = 1, length or #path do
         if type(current) ~= "table" then
@@ -105,7 +105,7 @@ end
 
 -- Returns (newRoot, oldValue), or (nil, nil, depth) when path[1..depth] isn't a
 -- table. newRoot is root when nothing changed. value must already be frozen.
-function Tree.SetAt(root : { [any] : any }, path : Path, value : any) : ({ [any] : any }?, any, number?)
+function Tree:SetAt(root : { [any] : any }, path : Path, value : any) : ({ [any] : any }?, any, number?)
     local length = #path
     local parents = table.create(length) :: { { [any] : any } }
     local current = root
@@ -135,7 +135,7 @@ function Tree.SetAt(root : { [any] : any }, path : Path, value : any) : ({ [any]
 end
 
 -- Freezes a freshly built table and marks it as frozen all the way down.
-function Tree.Seal(target : { [any] : any }) : { [any] : any }
+function Tree:Seal(target : { [any] : any }) : { [any] : any }
     MarkFrozen(target)
     return target
 end

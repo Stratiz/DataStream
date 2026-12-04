@@ -33,7 +33,7 @@ export type State = typeof(setmetatable(
         ReadOnly : boolean,
         OnWrite : ((Change) -> ())?,
         RootMethods : { [string] : (...any) -> ...any },
-        Listeners : Listeners.ListenerTree,
+        Listeners : Listeners.Listeners,
         Destroyed : boolean,
     },
     State
@@ -72,7 +72,7 @@ local function WithArray(self : State, path : { any }, newArray : { any }) : { [
     if #path == 0 then
         return newArray
     end
-    return (Tree.SetAt(self.Root, path, newArray)) :: { [any] : any }
+    return (Tree:SetAt(self.Root, path, newArray)) :: { [any] : any }
 end
 
 --= API Functions =--
@@ -96,7 +96,7 @@ function State.new(
 end
 
 -- "DataState(Name).Toasts[1].Text" for errors and tostring. length cuts the path.
-function State.Describe(self : State, path : { any }, length : number?) : string
+function State:Describe(path : { any }, length : number?) : string
     local parts = { if self.Name then "DataState(" .. self.Name .. ")" else "DataState" }
     for index = 1, length or #path do
         table.insert(parts, DescribeKey(path[index]))
@@ -104,30 +104,30 @@ function State.Describe(self : State, path : { any }, length : number?) : string
     return table.concat(parts)
 end
 
-function State.AssertAlive(self : State)
+function State:AssertAlive()
     if self.Destroyed then
         error(self:Describe({}) .. " was destroyed", 0)
     end
 end
 
-function State.Get(self : State, path : { any }) : any
+function State:Get(path : { any }) : any
     self:AssertAlive()
     if #path == 0 then
         return self.Root
     end
-    return Tree.GetAt(self.Root, path)
+    return Tree:GetAt(self.Root, path)
 end
 
-function State.Commit(self : State, oldRoot : { [any] : any }, newRoot : { [any] : any }, change : Change, isArrayOp : boolean)
+function State:Commit(oldRoot : { [any] : any }, newRoot : { [any] : any }, change : Change, isArrayOp : boolean)
     self.Root = newRoot
     if self.OnWrite then
         self.OnWrite(change)
     end
-    Listeners.Dispatch(self.Listeners, oldRoot, newRoot, change.Path, isArrayOp)
+    self.Listeners:Dispatch(oldRoot, newRoot, change.Path, isArrayOp)
 end
 
 -- value must already be frozen. Writing the current value does nothing.
-function State.Set(self : State, path : { any }, value : any) : any
+function State:Set(path : { any }, value : any) : any
     self:AssertAlive()
     local oldRoot = self.Root
 
@@ -139,9 +139,9 @@ function State.Set(self : State, path : { any }, value : any) : any
         newRoot, oldValue = value, oldRoot
     else
         local failedDepth
-        newRoot, oldValue, failedDepth = Tree.SetAt(oldRoot, path, value)
+        newRoot, oldValue, failedDepth = Tree:SetAt(oldRoot, path, value)
         if failedDepth then
-            local blocker = Tree.GetAt(oldRoot, path, failedDepth)
+            local blocker = Tree:GetAt(oldRoot, path, failedDepth)
             error(string.format("can't write %s: %s is %s", self:Describe(path), self:Describe(path, failedDepth),
                 if blocker == nil then "nil" else "a " .. typeof(blocker)), 0)
         end
@@ -160,7 +160,7 @@ function State.Set(self : State, path : { any }, value : any) : any
 end
 
 -- value must already be frozen. position defaults to the end.
-function State.Insert(self : State, path : { any }, position : number?, value : any)
+function State:Insert(path : { any }, position : number?, value : any)
     self:AssertAlive()
     local array = GetArray(self, path, "insert into")
     if value == nil then
@@ -176,7 +176,7 @@ function State.Insert(self : State, path : { any }, position : number?, value : 
 
     local newArray = table.clone(array)
     table.insert(newArray, at, value)
-    Tree.Seal(newArray)
+    Tree:Seal(newArray)
 
     local oldRoot = self.Root
     self:Commit(oldRoot, WithArray(self, path, newArray), {
@@ -188,7 +188,7 @@ function State.Insert(self : State, path : { any }, position : number?, value : 
 end
 
 -- position defaults to the last element. An empty array without a position does nothing.
-function State.Remove(self : State, path : { any }, position : number?) : any
+function State:Remove(path : { any }, position : number?) : any
     self:AssertAlive()
     local array = GetArray(self, path, "remove from")
 
@@ -204,7 +204,7 @@ function State.Remove(self : State, path : { any }, position : number?) : any
 
     local newArray = table.clone(array)
     local removed = table.remove(newArray, at)
-    Tree.Seal(newArray)
+    Tree:Seal(newArray)
 
     local oldRoot = self.Root
     self:Commit(oldRoot, WithArray(self, path, newArray), {
@@ -217,17 +217,17 @@ function State.Remove(self : State, path : { any }, position : number?) : any
     return removed
 end
 
-function State.Connect(self : State, path : { any }, event : Listeners.EventName, callback : (...any) -> ())
+function State:Connect(path : { any }, event : Listeners.EventName, callback : (...any) -> ())
     self:AssertAlive()
-    return Listeners.Connect(self.Listeners, table.clone(path), event, callback)
+    return self.Listeners:Connect(table.clone(path), event, callback)
 end
 
-function State.Destroy(self : State)
+function State:Destroy()
     if self.Destroyed then
         return
     end
     self.Destroyed = true
-    Listeners.Destroy(self.Listeners)
+    self.Listeners:Destroy()
 end
 
 --= Return Module =--

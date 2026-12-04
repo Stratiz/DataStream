@@ -9,6 +9,7 @@
 
 --= Root =--
 local Listeners = {}
+Listeners.__index = Listeners
 
 --= Dependencies =--
 
@@ -32,9 +33,9 @@ type ListenerNode = {
     ChildRemoved : Entry?,
 }
 
-export type ListenerTree = {
-    Root : ListenerNode,
-}
+export type Listeners = typeof(setmetatable({} :: {
+    _root : ListenerNode,
+}, Listeners))
 
 --= Internal Functions =--
 
@@ -134,16 +135,16 @@ end
 
 --= API Functions =--
 
-function Listeners.new() : ListenerTree
-    return {
-        Root = {
+function Listeners.new() : Listeners
+    return setmetatable({
+        _root = {
             Key = nil,
         },
-    }
+    }, Listeners)
 end
 
-function Listeners.Connect(tree : ListenerTree, path : { any }, event : EventName, callback : (...any) -> ())
-    local node = tree.Root
+function Listeners:Connect(path : { any }, event : EventName, callback : (...any) -> ())
+    local node = self._root
     for _, key in path do
         local children = node.Children
         if not children then
@@ -187,8 +188,8 @@ function Listeners.Connect(tree : ListenerTree, path : { any }, event : EventNam
 end
 
 -- For Insert and Remove, path is the array, which gets no child events.
-function Listeners.Dispatch(tree : ListenerTree, oldRoot : any, newRoot : any, path : { any }, isArrayOp : boolean)
-    local node : ListenerNode = tree.Root
+function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArrayOp : boolean)
+    local node : ListenerNode = self._root
     local oldValue, newValue = oldRoot, newRoot
     local depth = #path
 
@@ -226,12 +227,12 @@ function Listeners.Dispatch(tree : ListenerTree, oldRoot : any, newRoot : any, p
     Descend(node, oldValue, newValue)
 end
 
-function Listeners.Destroy(tree : ListenerTree)
-    DestroyNode(tree.Root)
+function Listeners:Destroy()
+    DestroyNode(self._root)
 end
 
-function Listeners.IsEmpty(tree : ListenerTree) : boolean
-    return IsEmpty(tree.Root)
+function Listeners:IsEmpty() : boolean
+    return IsEmpty(self._root)
 end
 
 --= Return Module =--

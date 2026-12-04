@@ -19,7 +19,6 @@ local DataState = {}
 --= Dependencies =--
 
 local Types = require(script:WaitForChild("Types"))
-local Tree = require(script:WaitForChild("Tree"))
 local State = require(script:WaitForChild("State"))
 local Node = require(script:WaitForChild("Node"))
 local Controller = require(script:WaitForChild("Controller"))
@@ -82,15 +81,15 @@ end
 
 -- Returns the root handle and the state's controller.
 local function new(initial : {}, options : Options?) : (State<any>, Controller)
-    if type(initial) ~= "table" or Node.IsHandle(initial) then
+    if type(initial) ~= "table" or Node:IsHandle(initial) then
         error("DataState.new expects a table as the initial value, got " .. typeof(initial), 2)
     end
     local checked = CheckOptions(options)
 
-    local root = Tree.Ingest(initial, Node.IsHandle)
+    local root = Node:Ingest(initial)
     local state = State.new(root, checked.Name, checked.ReadOnly == true, checked.OnWrite, checked.RootMethods or {})
 
-    return Node.Root(state) :: any, Controller.new(state) :: any
+    return Node.new(state) :: any, Controller.new(state) :: any
 end
 
 DataState.new = new :: Types.New

@@ -72,11 +72,11 @@ local InstanceMeta = {
     end,
 }
 
-function InstanceMethods.WaitForChild(self, name)
+function InstanceMethods:WaitForChild(name)
     return rawget(self, "_children")[name] or error("WaitForChild would wait forever for " .. self.Name .. "." .. name)
 end
 
-function InstanceMethods.FindFirstChild(self, name)
+function InstanceMethods:FindFirstChild(name)
     return rawget(self, "_children")[name]
 end
 
@@ -150,19 +150,18 @@ local function Require(module)
 end
 
 local Package = Mount(ROOT .. "/src", "DataState", nil)
-
--- Types.luau only declares types (it returns {}), and the Luau inside Lune 0.8.9
--- predates type functions, so it's loaded as an empty module here.
--- tests/types/check.luau checks the real file with luau-analyze.
-rawset(Package.Types, "_source", "return {}")
 if not Package:FindFirstChild("Packages") then
     local packages = NewInstance("Packages", Package)
     Mount(ROOT .. "/tests/packages/Signal", "Signal", packages)
 end
 
+-- Types.luau only declares types (it returns {}), and the Luau inside Lune 0.8.9
+-- predates type functions, so it's loaded as an empty module here.
+-- tests/types/check.luau checks the real file with luau-analyze.
+rawset(Package.Types, "_source", "return {}")
+
 local DataState = Require(Package)
 local Node = Require(Package.Node)
-local Listeners = Require(Package.Listeners)
 
 ------------------------------------------------------------------ framework
 
@@ -605,8 +604,8 @@ test("disconnecting stops events and frees bookkeeping", function()
     for _, connection in listen(log, ui.Missing, "missing") do
         table.insert(connections, connection)
     end
-    local state = Node.Inspect(ui)
-    check(not Listeners.IsEmpty(state.Listeners), "listeners should be registered")
+    local state = Node:Inspect(ui)
+    check(not state.Listeners:IsEmpty(), "listeners should be registered")
 
     for _, connection in connections do
         check(connection.Connected, "connection should start connected")
@@ -616,7 +615,7 @@ test("disconnecting stops events and frees bookkeeping", function()
     end
     ui.Owners[part].Health = 2
     check(#log == 0, "events after disconnect:\n        " .. describeLog(log))
-    check(Listeners.IsEmpty(state.Listeners), "listener tree should be empty after every disconnect")
+    check(state.Listeners:IsEmpty(), "listener tree should be empty after every disconnect")
 end)
 
 test("a listener that errors doesn't stop the write or other listeners", function()
@@ -1183,8 +1182,8 @@ local function runSeed(seed, steps)
             connection:Disconnect()
         end
     end
-    local inner = Node.Inspect(state)
-    check(Listeners.IsEmpty(inner.Listeners), string.format("seed %d: listener tree not empty after disconnecting", seed))
+    local inner = Node:Inspect(state)
+    check(inner.Listeners:IsEmpty(), string.format("seed %d: listener tree not empty after disconnecting", seed))
 end
 
 test("fuzz: state and events match a plain-table model", function()

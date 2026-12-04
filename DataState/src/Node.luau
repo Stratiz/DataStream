@@ -88,7 +88,7 @@ local function CheckWritable(state)
 end
 
 local function Ingest(value : any) : any
-    return Tree.Ingest(value, IsHandle)
+    return Tree:Ingest(value, IsHandle)
 end
 
 local function ValueOf(info) : any
@@ -241,14 +241,27 @@ HandleMeta.__div = Arithmetic("/", function(a, b) return a / b end)
 
 Node.METHODS = METHODS
 Node.ROOT_METHODS = ROOT_METHODS
-Node.IsHandle = IsHandle
-
-function Node.Root(state)
+-- The root handle of a state.
+function Node.new(state)
     return NewHandle(state, {}, false)
 end
 
+function Node:IsHandle(value : any) : boolean
+    return IsHandle(value)
+end
+
+-- Deep copy with every table frozen. Errors on handles.
+function Node:Ingest(value : any) : any
+    return Ingest(value)
+end
+
+-- Freezes value in place. Errors on handles.
+function Node:Adopt(value : any) : any
+    return Tree:Adopt(value, IsHandle)
+end
+
 -- For tests: the state and path behind a handle.
-function Node.Inspect(handle) : (any, { any })
+function Node:Inspect(handle) : (any, { any })
     local info = Info[handle]
     return info.State, table.clone(info.Path)
 end
