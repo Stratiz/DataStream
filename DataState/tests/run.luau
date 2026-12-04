@@ -9,8 +9,7 @@
         lune run tests/run.luau seed=7 steps=50 trace     one fuzz seed, printing each step
 
     src/ is mounted as a ModuleScript tree with the same layout Roblox sees.
-    stratiz/Signal comes from src/Packages when it's installed (forest install),
-    otherwise from the copy of 1.0.0 in tests/packages.
+    Run forest install in DataState/ first: dependencies load from src/Packages.
 ]]
 
 local fs = require("@lune/fs")
@@ -149,11 +148,8 @@ local function Require(module)
     return value
 end
 
+assert(fs.isDir(ROOT .. "/src/Packages"), "dependencies missing: run forest install in DataState/ first")
 local Package = Mount(ROOT .. "/src", "DataState", nil)
-if not Package:FindFirstChild("Packages") then
-    local packages = NewInstance("Packages", Package)
-    Mount(ROOT .. "/tests/packages/Signal", "Signal", packages)
-end
 
 -- Types.luau only declares types (it returns {}), and the Luau inside Lune 0.8.9
 -- predates type functions, so it's loaded as an empty module here.

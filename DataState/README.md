@@ -94,6 +94,8 @@ Luau limits:
 
 ## Development
 
+Run `forest install` in DataState/ first, then from the repository root:
+
 ```
 lune run DataState/tests/run.luau
 lune run DataState/tests/types/check.luau

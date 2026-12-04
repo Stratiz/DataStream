@@ -1,0 +1,15 @@
+{
+  "file_version": 2,
+  "packages": {
+    "stratiz/Signal": [
+      {
+        "dependencies": {},
+        "integrity": "73b0e11275f60547042a508caf7b08c61c27f25096a54119d6a272177b508e37",
+        "location": "~",
+        "public": true,
+        "root": "init.lua",
+        "version": "1.1.1"
+      }
+    ]
+  }
+}

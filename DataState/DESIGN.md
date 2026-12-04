@@ -49,7 +49,6 @@ DataState/
     run.luau           Lune runner: unit tests + differential fuzzer
     types/             type tests: Good / Bad / Repro.luau, DataState.luau (stand-in
                        for the package), check.luau (runs luau-analyze)
-    packages/Signal/   copy of stratiz/Signal 1.0.0, used when src/Packages isn't installed
 ```
 
 Only `src/` is published (Forest re-roots the archive at the root module's
@@ -324,7 +323,8 @@ predates type functions and can't parse `Types.luau`. That module only declares
 types and returns `{}`, so `tests/run.luau` loads it as an empty module, and the
 type tests check the real file with a current `luau-analyze`.
 
-Run from the repository root:
+Run `forest install` in DataState/ first (dependencies install to the
+gitignored src/Packages), then from the repository root:
 
 ```
 lune run DataState/tests/run.luau                    unit tests + fuzzer (100 seeds x 200 steps)
