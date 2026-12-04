@@ -143,8 +143,8 @@ local mine = DataStreamClient:WaitForStream(Streams.PlayerData, Players.LocalPla
 ```
 
 A plain string name stays untyped (`any`). `Stream<T>` is `DataState.State<T>` plus
-the stream methods; `ClientStream<T>` is `DataState.ReadOnlyState<T>`. Needs a
-prototype check that the intersection types as expected.
+the stream methods; `ClientStream<T>` is `DataState.ReadOnlyState<T>`. Checked with
+luau-analyze in `tests/types` (valid usage, and mistakes that must error).
 
 ---
 

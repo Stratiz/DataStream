@@ -11,3 +11,4 @@ sourcemap.json
 /DataState/src/Packages
 /DataState/.forest
 .forest/
+/tests/types/_gen

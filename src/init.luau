@@ -9,7 +9,7 @@
     Usage:
         local DataStream = require(Packages.DataStream).Server
         local DataStreamClient = require(Packages.DataStream).Client
-        local PlayerData = require(Packages.DataStream):Define("PlayerData")
+        local PlayerData = require(Packages.DataStream):Define("PlayerData") :: DataStream.Definition<PlayerData>
 --]]
 
 --= Root =--
@@ -19,6 +19,18 @@ local DataStream = {}
 
 local RunService = game:GetService("RunService")
 
+--= Dependencies =--
+
+local Types = require(script:WaitForChild("Types"))
+
+--= Types =--
+
+export type Definition<T> = Types.Definition<T>
+export type Stream<T> = Types.Stream<T>
+export type ClientStream<T> = Types.ClientStream<T>
+export type Options = Types.Options
+export type Connection = Types.Connection
+
 --= Constants =--
 
 local IS_SERVER = RunService:IsServer()
@@ -27,15 +39,15 @@ local IS_SERVER = RunService:IsServer()
 
 -- A definition names a stream once for both sides; cast it to carry a type:
 -- DataStream:Define("PlayerData") :: DataStream.Definition<PlayerData>
-function DataStream:Define(name : string)
+function DataStream:Define(name : string) : Definition<any>
     if type(name) ~= "string" then
         error("Define expects a stream name, got " .. typeof(name), 2)
     end
-    return table.freeze({ Name = name })
+    return table.freeze({ Name = name }) :: any
 end
 
-DataStream.Server = if IS_SERVER then require(script.Server) else nil
-DataStream.Client = if not IS_SERVER then require(script.Client) else nil
+DataStream.Server = ((if IS_SERVER then require(script.Server) else nil) :: any) :: Types.Server
+DataStream.Client = ((if not IS_SERVER then require(script.Client) else nil) :: any) :: Types.Client
 
 --= Return Module =--
 return setmetatable(DataStream, {
