@@ -96,7 +96,7 @@ The state is its root handle. Indexing a handle gives the handle for that path
 | `node:Read()` | Current value, frozen. Free: no copying, the root included. |
 | `node:Write(value)` | Replace the value. Tables are deep-copied and frozen, so the caller keeps their table. |
 | `node.Key = value` | Same as `node.Key:Write(value)`. |
-| `node.N += 1` (`-=`, `*=`, `/=`) | Arithmetic on number values. Works with the handle on either side. |
+| `node.N += 1` (`-=`, `*=`, `/=`) | Update a number value. (Luau runs `a.b += 1` as `a.b = a.b + 1`, so handles define `__add` etc. returning the number; a bare `node.N + 1` therefore also evaluates, but isn't documented.) |
 | `node:Insert(value)` / `node:Insert(position, value)` | Array insert (appends without a position). |
 | `node:Remove(position?)` | Array remove, last element by default. Returns the removed element. Removing from an empty array does nothing and returns nil. |
 | `node:Changed(fn(new, old)) -> Connection` | Fires when this value changes. |
@@ -281,9 +281,9 @@ every dynamic key.
    entries does type-check. Named fields are unaffected.
 2. **Arithmetic on a handle is typed `any`.** Luau checks `a.b += 1` against the
    *read* type of `a.b` (the handle), not its write type, so `+` on a number
-   handle is declared to return `any`. `+=` stays fully checked;
-   `local x = ui.Coins + 1` is untyped (it's a number at runtime). Use
-   `ui.Coins:Read() + 1` for a typed result.
+   handle is declared to return `any`. `+=` stays fully checked; the only
+   effect is that a bare `ui.Coins + 1` is untyped, which the README steers
+   away from (read the value first: `ui.Coins:Read() + 1`).
 3. **Error messages show the expanded handle type** rather than `State<UI>`, so
    type errors are long. They do point at the right line and field.
 4. **A field named like a method** is typed as the method. The runtime has no

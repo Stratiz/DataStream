@@ -144,7 +144,7 @@ Typed handles need Luau's new type solver. With the old solver your code type-ch
 
 Two current Luau limitations:
 - **Map and array entries are written with `:Write()` in typed code**: `ui.Scores[name]:Write(10)`, and `:Write(nil)` to delete. `ui.Scores[name] = 10` still works at runtime, but Luau can't yet type an indexer that reads as a handle and is written as a value. Named fields like `ui.Coins = 5` aren't affected, and `ui.Scores[name] += 1` is fine.
-- **`ui.Coins + 1` on its own is untyped** (it's a number at runtime). `+=` is fully checked; use `ui.Coins:Read() + 1` when you want a typed result.
+- **Arithmetic is for updating a value** (`ui.Coins += 1`, also `-=`, `*=`, `/=`). To compute with a value, read it first: `ui.Coins:Read() + 1`.
 
 ## Read-only states and the controller
 
