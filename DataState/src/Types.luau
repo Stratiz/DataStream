@@ -112,11 +112,11 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
 		end
 
 		local changedArg = if isEntry then types.optional(v) else v
-		node:setreadproperty(types.singleton("Read"), method({}, { v }))
+		node:setreadproperty(types.singleton("Get"), method({}, { v }))
 		node:setreadproperty(types.singleton("Changed"), method({ fn({ changedArg, changedArg }, {}) }, { connection }))
 		if not readOnly then
 			-- Entries under a dynamic key can be deleted by writing nil.
-			node:setreadproperty(types.singleton("Write"), method({ if isEntry then types.optional(v) else v }, {}))
+			node:setreadproperty(types.singleton("Set"), method({ if isEntry then types.optional(v) else v }, {}))
 		end
 		if root then
 			node:setreadproperty(types.singleton("Destroy"), method({}, {}))
@@ -140,7 +140,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
 				local element = indexer.readresult
 				local key = indexer.index
 				-- Luau can't yet give an indexer different read and write types,
-				-- so dynamic keys read as handles and are written with :Write().
+				-- so dynamic keys read as handles and are written with :Set().
 				node:setindexer(key, build(element, true, false))
 
 				local childCallback = fn({ key, element }, {})

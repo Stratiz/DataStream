@@ -26,25 +26,25 @@ local initial: UI = {
 local ui: DataState.State<UI> = DataState.new(initial, { Name = "UI" })
 
 -- reads
-local _open: boolean = ui.MenuOpen:Read()
-local _tab: "Shop" | "Settings" = ui.Tab:Read()
-local _deep: number = ui.Nested.Deep.Value:Read()
-local _whole: UI = ui:Read()
-local _item: Item? = ui.Inventory[1]:Read()
-local _durability: number = ui.Inventory[1].Durability:Read()
-local _named: number = ui.ByName["sword"].Durability:Read()
-local _optional: number = ui.Optional.Value:Read()
+local _open: boolean = ui.MenuOpen:Get()
+local _tab: "Shop" | "Settings" = ui.Tab:Get()
+local _deep: number = ui.Nested.Deep.Value:Get()
+local _whole: UI = ui:Get()
+local _item: Item? = ui.Inventory[1]:Get()
+local _durability: number = ui.Inventory[1].Durability:Get()
+local _named: number = ui.ByName["sword"].Durability:Get()
+local _optional: number = ui.Optional.Value:Get()
 
 -- writes to named fields
 ui.MenuOpen = true
 ui.Tab = "Settings"
 ui.Nested.Deep.Value = 5
 ui.Nested = { Deep = { Value = 2 } }
-ui.MenuOpen:Write(false)
+ui.MenuOpen:Set(false)
 
--- writes to map / array entries go through :Write()
-ui.ByName["sword"]:Write({ Id = 1, Durability = 100 })
-ui.ByName["sword"]:Write(nil)
+-- writes to map / array entries go through :Set()
+ui.ByName["sword"]:Set({ Id = 1, Durability = 100 })
+ui.ByName["sword"]:Set(nil)
 ui.Inventory[1].Durability = 50
 
 -- arithmetic, on fields and entries
@@ -79,12 +79,12 @@ connection:Disconnect()
 -- handles below the root can be annotated
 local coins: DataState.Node<number> = ui.Coins
 coins += 1
-local _coinValue: number = coins:Read()
+local _coinValue: number = coins:Get()
 
 -- self-referencing data types
 local treeInitial: Tree = { Name = "root", Children = {} }
 local tree: DataState.State<Tree> = DataState.new(treeInitial)
-local _leaf: string = tree.Children[1].Children[2].Name:Read()
+local _leaf: string = tree.Children[1].Children[2].Name:Get()
 
 -- untyped stays any
 local loose = DataState.new({ Toasts = {}, Board = {} })
@@ -94,7 +94,7 @@ loose.Anything.Goes = true
 
 -- read-only states and the controller
 local mirror: DataState.ReadOnlyState<UI>, controller = DataState.new(initial, { ReadOnly = true })
-local _mirroredCoins: number = mirror.Coins:Read()
+local _mirroredCoins: number = mirror.Coins:Get()
 mirror.Inventory[1].Durability:Changed(function() end)
 controller:Set({ "Coins" }, 5)
 controller:Insert({ "Inventory" }, { Id = 3, Durability = 1 })

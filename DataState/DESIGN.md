@@ -24,6 +24,7 @@ dispatch, proxy objects). DataState replaces both.
 | Signals | Keep `stratiz/Signal`, one Signal per event type per listened path. |
 | Advanced constructor | Folded into `DataState.new`, which returns `(state, controller)`. |
 | Reserved names | None. A method name is resolved when it's called, as today. |
+| Read / write method names | `Get` and `Set` (DataStream 2.x calls them `Read` and `Write`), matching the controller. |
 | Version | Starts at `0.1.0`. |
 
 ---
@@ -93,9 +94,9 @@ The state is its root handle. Indexing a handle gives the handle for that path
 
 | Call | Does |
 |---|---|
-| `node:Read()` | Current value, frozen. Free: no copying, the root included. |
-| `node:Write(value)` | Replace the value. Tables are deep-copied and frozen, so the caller keeps their table. |
-| `node.Key = value` | Same as `node.Key:Write(value)`. |
+| `node:Get()` | Current value, frozen. Free: no copying, the root included. |
+| `node:Set(value)` | Replace the value. Tables are deep-copied and frozen, so the caller keeps their table. |
+| `node.Key = value` | Same as `node.Key:Set(value)`. |
 | `node.N += 1` (`-=`, `*=`, `/=`) | Update a number value. (Luau runs `a.b += 1` as `a.b = a.b + 1`, so handles define `__add` etc. returning the number; a bare `node.N + 1` therefore also evaluates, but isn't documented.) |
 | `node:Insert(value)` / `node:Insert(position, value)` | Array insert (appends without a position). |
 | `node:Remove(position?)` | Array remove, last element by default. Returns the removed element. Removing from an empty array does nothing and returns nil. |
@@ -113,16 +114,16 @@ The state is its root handle. Indexing a handle gives the handle for that path
 - Everything you read is frozen; modifying it errors. Clone it if you need your own copy.
 - A value you read never changes afterwards: writes swap tables, they never modify one.
 - Writing a value you read from a state stores it as-is instead of copying it
-  (it's already frozen all the way down), so `ui.Saved = ui.Draft:Read()` is free.
-- Writing a handle (`ui.A = ui.B` instead of `ui.B:Read()`) errors.
+  (it's already frozen all the way down), so `ui.Saved = ui.Draft:Get()` is free.
+- Writing a handle (`ui.A = ui.B` instead of `ui.B:Get()`) errors.
 - Any key type works, Instances included. Listener bookkeeping is pruned on
   disconnect so Instance keys aren't kept alive.
 - Indexing through a nil or non-table value errors (`ui.Tab.Foo` when `Tab` is a string).
 - The root is always a table; writing a non-table to the root errors.
-- **No reserved names.** `node.Read` stays a path until you call it: `node:Read()`
-  reads `node`, while `node.Read.Value`, `node.Read = 5` and `node.Read:Read()`
-  reach a data key named `Read`. The same goes for every method name.
-- Methods must be called with `:`. `node.Write(5)` errors instead of guessing.
+- **No reserved names.** `node.Get` stays a path until you call it: `node:Get()`
+  reads `node`, while `node.Get.Value`, `node.Get = 5` and `node.Get:Get()`
+  reach a data key named `Get`. The same goes for every method name.
+- Methods must be called with `:`. `node.Set(5)` errors instead of guessing.
 - Handles to the same path of the same state compare equal (`ui.Tab == ui.Tab`).
 - `Insert` and `Remove` need a proper array (keys `1..n`, no holes), like
   `table.insert`: on a table with holes, `#` can differ between two tables holding
@@ -262,13 +263,13 @@ every dynamic key.
 | What | Result |
 |---|---|
 | Nested fields, literal unions, optional fields, self-referencing types | Typed |
-| `Read()` return types, `Write()` argument types | Typed |
+| `Get()` return types, `Set()` argument types | Typed |
 | `node.Field = value` | Checked against the field's type |
 | `+=` `-=` `*=` `/=` | Checked; only allowed on number handles |
 | Arrays: `Insert` (both forms), `Remove` | Element type checked; not offered on non-arrays |
 | Maps `{[K]: V}`: handles, `ChildAdded` / `ChildRemoved` key and value | Typed |
 | `Changed` callbacks | Typed (`(V, V)` for fields, `(V?, V?)` for map/array entries) |
-| Read-only states | No `Write`, no assignment, no arithmetic, no `Insert` / `Remove` |
+| Read-only states | No `Set`, no assignment, no arithmetic, no `Insert` / `Remove` |
 | Untyped states | `any`, everything allowed |
 
 ### Limits found
@@ -276,14 +277,14 @@ every dynamic key.
 1. **Map/array entries can't be assigned with `=` in typed code.** Luau can't
    yet give an indexer different read and write types ("luau does not yet
    support separate read/write types for indexers"). Write entries with
-   `:Write()`: `ui.Scores[key]:Write(5)`, and delete with `:Write(nil)`.
+   `:Set()`: `ui.Scores[key]:Set(5)`, and delete with `:Set(nil)`.
    `ui.Scores[key] = 5` still works at runtime and in untyped code. `+=` on
    entries does type-check. Named fields are unaffected.
 2. **Arithmetic on a handle is typed `any`.** Luau checks `a.b += 1` against the
    *read* type of `a.b` (the handle), not its write type, so `+` on a number
    handle is declared to return `any`. `+=` stays fully checked; the only
    effect is that a bare `ui.Coins + 1` is untyped, which the README steers
-   away from (read the value first: `ui.Coins:Read() + 1`).
+   away from (read the value first: `ui.Coins:Get() + 1`).
 3. **Error messages show the expanded handle type** rather than `State<UI>`, so
    type errors are long. They do point at the right line and field.
 4. **A field named like a method** is typed as the method. The runtime has no
@@ -308,14 +309,14 @@ every dynamic key.
   Instance-keyed paths.
 - **Differential fuzzer:** random writes, inserts and removes applied to both a
   DataState and a plain-table model, with random listeners. After every step,
-  `Read()` must equal the model, and the events fired must be exactly the ones the
+  `Get()` must equal the model, and the events fired must be exactly the ones the
   model's before/after states call for.
 - **Type tests:** `tests/types`, checked with `luau-analyze`. `Bad.luau` and
   `Repro.luau` also mark the two Luau limits (`-- LIMIT`); the check fails if one
   stops erroring, which means Luau lifted it and the types can be loosened.
 - **Planted bugs:** the suite was checked against deliberately broken copies
   (Changed firing for unchanged values, missing child diffs, child events on
-  array ops, `OnWrite` after listeners, a loosened `Write` type); each was caught.
+  array ops, `OnWrite` after listeners, a loosened `Set` type); each was caught.
 
 Lune 0.8.9 (the version pinned for DataStream's tests) bundles a Luau that
 predates type functions and can't parse `Types.luau`. That module only declares

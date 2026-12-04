@@ -271,10 +271,10 @@ end
 
 test("reads are frozen all the way down, the root included", function()
 	local ui = DataState.new({ A = { B = { C = 1 } }, List = { { X = 1 } } })
-	local root = ui:Read()
+	local root = ui:Get()
 	check(table.isfrozen(root) and table.isfrozen(root.A) and table.isfrozen(root.A.B), "nested tables should be frozen")
 	check(table.isfrozen(root.List[1]), "array elements should be frozen")
-	check(rawequal(ui:Read(), ui:Read()), "reading the root should not copy it")
+	check(rawequal(ui:Get(), ui:Get()), "reading the root should not copy it")
 	check(not pcall(function()
 		root.A.B.C = 2
 	end), "modifying a read value should error")
@@ -285,63 +285,63 @@ test("writes copy the caller's table and leave it unfrozen", function()
 	local ui = DataState.new(initial)
 	check(not table.isfrozen(initial) and not table.isfrozen(initial.Settings), "initial should stay mutable")
 	initial.Settings.Volume = 99
-	check(ui.Settings.Volume:Read() == 1, "the state must not see later changes to initial")
+	check(ui.Settings.Volume:Get() == 1, "the state must not see later changes to initial")
 
 	local value = { Level = 3 }
 	ui.Stats = value
 	value.Level = 4
-	check(ui.Stats.Level:Read() == 3, "the state must not see later changes to a written table")
+	check(ui.Stats.Level:Get() == 3, "the state must not see later changes to a written table")
 end)
 
 test("a value read earlier never changes", function()
 	local ui = DataState.new({ Round = { Number = 1, Teams = { Red = 0 } } })
-	local before = ui:Read()
-	local round = ui.Round:Read()
+	local before = ui:Get()
+	local round = ui.Round:Get()
 	ui.Round.Number = 2
 	ui.Round.Teams.Red = 5
 	check(before.Round.Number == 1 and round.Teams.Red == 0, "old reads changed")
-	check(ui.Round.Number:Read() == 2 and ui.Round.Teams.Red:Read() == 5, "new values missing")
-	check(rawequal(before, before) and not rawequal(before, ui:Read()), "root should be a new table after a write")
+	check(ui.Round.Number:Get() == 2 and ui.Round.Teams.Red:Get() == 5, "new values missing")
+	check(rawequal(before, before) and not rawequal(before, ui:Get()), "root should be a new table after a write")
 end)
 
 test("writing a value read from a state stores it without copying", function()
 	local ui = DataState.new({ Draft = { Name = "a", Tags = { "x" } }, Saved = {} })
-	local draft = ui.Draft:Read()
+	local draft = ui.Draft:Get()
 	ui.Saved = draft
-	check(rawequal(ui.Saved:Read(), draft), "read values should be shared, not copied")
+	check(rawequal(ui.Saved:Get(), draft), "read values should be shared, not copied")
 
 	local other = DataState.new({})
 	other.Copy = draft
-	check(rawequal(other.Copy:Read(), draft), "sharing works across states too")
+	check(rawequal(other.Copy:Get(), draft), "sharing works across states too")
 end)
 
-test("Write, = and the root", function()
+test("Set, = and the root", function()
 	local ui = DataState.new({ A = 1 })
-	ui.A:Write(2)
-	check(ui.A:Read() == 2)
+	ui.A:Set(2)
+	check(ui.A:Get() == 2)
 	ui.B = { C = true }
-	check(ui.B.C:Read() == true)
-	ui:Write({ Z = 1 })
-	check(deepEqual(ui:Read(), { Z = 1 }), "root write should replace everything")
+	check(ui.B.C:Get() == true)
+	ui:Set({ Z = 1 })
+	check(deepEqual(ui:Get(), { Z = 1 }), "root write should replace everything")
 	expectError(function()
-		ui:Write(5)
+		ui:Set(5)
 	end, "the root must be a table")
 	ui.Z = nil
-	check(next(ui:Read()) == nil, "nil write should delete the key")
+	check(next(ui:Get()) == nil, "nil write should delete the key")
 end)
 
 test("writing under a missing parent errors and changes nothing", function()
 	local log = {}
 	local ui = DataState.new({ A = {} }, { Name = "UI" })
 	listen(log, ui, "root")
-	local before = ui:Read()
+	local before = ui:Get()
 	expectError(function()
 		ui.Missing.X = 1
 	end, "can't write DataState(UI).Missing.X: DataState(UI).Missing is nil")
 	expectError(function()
 		ui.A.B.C = 1
 	end, "can't write DataState(UI).A.B.C: DataState(UI).A.B is nil")
-	check(rawequal(ui:Read(), before), "state changed")
+	check(rawequal(ui:Get(), before), "state changed")
 	check(#log == 0, "events fired:\n        " .. describeLog(log))
 end)
 
@@ -353,7 +353,7 @@ test("indexing through nil or a non-table errors", function()
 	expectError(function()
 		return ui.Nope.Foo
 	end, "attempt to index a nil value")
-	check(ui.Nope:Read() == nil, "reading a missing key should give nil")
+	check(ui.Nope:Get() == nil, "reading a missing key should give nil")
 	expectError(function()
 		return ui[nil]
 	end, "attempt to index with nil")
@@ -365,7 +365,7 @@ test("arithmetic on number handles", function()
 	ui.N -= 1
 	ui.N *= 2
 	ui.N /= 4
-	check(ui.N:Read() == 7, "expected 7, got " .. tostring(ui.N:Read()))
+	check(ui.N:Get() == 7, "expected 7, got " .. tostring(ui.N:Get()))
 	check(20 - ui.N == 13, "handle on the right")
 	check(ui.N + ui.Other == 10, "handle with handle")
 	expectError(function()
@@ -377,11 +377,11 @@ test("Insert and Remove", function()
 	local ui = DataState.new({ List = { "a", "b" } }, { Name = "UI" })
 	ui.List:Insert("c")
 	ui.List:Insert(1, "z")
-	check(deepEqual(ui.List:Read(), { "z", "a", "b", "c" }), "got " .. show(ui.List:Read()))
+	check(deepEqual(ui.List:Get(), { "z", "a", "b", "c" }), "got " .. show(ui.List:Get()))
 	check(ui.List:Remove() == "c", "Remove() should return the last element")
 	check(ui.List:Remove(1) == "z", "Remove(1) should return the first element")
-	check(deepEqual(ui.List:Read(), { "a", "b" }), "got " .. show(ui.List:Read()))
-	check(table.isfrozen(ui.List:Read()), "arrays stay frozen")
+	check(deepEqual(ui.List:Get(), { "a", "b" }), "got " .. show(ui.List:Get()))
+	check(table.isfrozen(ui.List:Get()), "arrays stay frozen")
 
 	expectError(function()
 		ui.List:Insert(5, "x")
@@ -409,31 +409,31 @@ end)
 
 test("method names are never reserved", function()
 	local ui = DataState.new({
-		Read = { Value = 1 },
-		Write = 5,
+		Get = { Value = 1 },
+		Set = 5,
 		Changed = { Insert = 2 },
 		Destroy = { X = 1 },
 		N = 3,
 	})
-	check(ui.Read.Value:Read() == 1, "data key Read")
-	check(ui.Read:Read().Value == 1, "Read:Read()")
-	check(ui:Read().Write == 5, "root read")
-	ui.Write = 6
-	check(ui.Write:Read() == 6, "assigning a data key named Write")
-	check(ui.Changed.Insert:Read() == 2, "nested method-named keys")
-	check(ui.Destroy.X:Read() == 1, "a data key named Destroy at the root")
+	check(ui.Get.Value:Get() == 1, "data key Get")
+	check(ui.Get:Get().Value == 1, "Get:Get()")
+	check(ui:Get().Set == 5, "root read")
+	ui.Set = 6
+	check(ui.Set:Get() == 6, "assigning a data key named Set")
+	check(ui.Changed.Insert:Get() == 2, "nested method-named keys")
+	check(ui.Destroy.X:Get() == 1, "a data key named Destroy at the root")
 	expectError(function()
-		return ui.N.Read.Foo
-	end, "attempt to index method 'Read'")
+		return ui.N.Get.Foo
+	end, "attempt to index method 'Get'")
 end)
 
 test("methods must be called with ':'", function()
 	local ui = DataState.new({ A = 1 })
 	expectError(function()
-		ui.A.Write(5)
+		ui.A.Set(5)
 	end, "call methods with ':'")
 	expectError(function()
-		ui.A.Read()
+		ui.A.Get()
 	end, "call methods with ':'")
 	expectError(function()
 		ui.A()
@@ -467,8 +467,8 @@ test("Instance-like keys", function()
 	local ui = DataState.new({ Owners = {} })
 	ui.Owners[part] = { Health = 100 }
 	ui.Owners[part].Health -= 10
-	check(ui.Owners[part].Health:Read() == 90)
-	check(ui:Read().Owners[part].Health == 90)
+	check(ui.Owners[part].Health:Get() == 90)
+	check(ui:Get().Owners[part].Health == 90)
 end)
 
 ------------------------------------------------------------------ signals
@@ -479,12 +479,12 @@ test("Changed reports new and old values at every depth, root first", function()
 	listen(log, ui, "root", { "Changed" })
 	listen(log, ui.Round.Teams.Red.Score, "score", { "Changed" })
 	listen(log, ui.Round, "round", { "Changed" })
-	local before = ui:Read()
+	local before = ui:Get()
 
 	ui.Round.Teams.Red.Score = 5
 	check(#log == 3, "expected 3 events:\n        " .. describeLog(log))
 	check(log[1].Label == "root" and log[2].Label == "round" and log[3].Label == "score", "wrong order:\n        " .. describeLog(log))
-	check(rawequal(log[1].A, ui:Read()) and rawequal(log[1].B, before), "root Changed should get the new and old roots")
+	check(rawequal(log[1].A, ui:Get()) and rawequal(log[1].B, before), "root Changed should get the new and old roots")
 	check(table.isfrozen(log[1].A), "root Changed should get a frozen root")
 	check(log[3].A == 5 and log[3].B == 0, "score values")
 end)
@@ -498,16 +498,16 @@ test("writing the current value does nothing", function()
 	})
 	listen(log, ui, "root")
 	listen(log, ui.N, "N")
-	local before = ui:Read()
+	local before = ui:Get()
 
 	ui.N = 1
 	ui.N *= 1
-	ui.N:Write(1)
-	ui.T = ui.T:Read()
-	ui:Write(ui:Read())
+	ui.N:Set(1)
+	ui.T = ui.T:Get()
+	ui:Set(ui:Get())
 	check(#log == 0, "events fired:\n        " .. describeLog(log))
 	check(#changes == 0, "OnWrite was called for a no-op write")
-	check(rawequal(ui:Read(), before), "root was replaced by a no-op write")
+	check(rawequal(ui:Get(), before), "root was replaced by a no-op write")
 end)
 
 test("replacing a table only fires for values under it that changed", function()
@@ -629,7 +629,7 @@ test("a listener that errors doesn't stop the write or other listeners", functio
 		ran = true
 	end)
 	ui.N = 1
-	check(ui.N:Read() == 1 and ran, "write or second listener didn't happen")
+	check(ui.N:Get() == 1 and ran, "write or second listener didn't happen")
 	check(#ListenerErrors == 1, "expected the error to be reported")
 	table.clear(ListenerErrors)
 end)
@@ -640,7 +640,7 @@ test("Destroy disconnects everything and blocks further use", function()
 	ui:Destroy()
 	check(not connection.Connected, "connections should be disconnected")
 	expectError(function()
-		return ui.A:Read()
+		return ui.A:Get()
 	end, "DataState(UI) was destroyed")
 	expectError(function()
 		ui.A = 2
@@ -656,21 +656,21 @@ test("ReadOnly blocks handles, not the controller", function()
 	listen(log, ui.N, "N", { "Changed" })
 	for _, attempt in {
 		function() ui.N = 2 end,
-		function() ui.N:Write(2) end,
+		function() ui.N:Set(2) end,
 		function() ui.N += 1 end,
 		function() ui.List:Insert(1) end,
 		function() ui.List:Remove() end,
 	} do
 		expectError(attempt, "DataState(UI) is read-only")
 	end
-	check(ui.N:Read() == 1, "read-only state changed")
+	check(ui.N:Get() == 1, "read-only state changed")
 
 	controller:Set({ "N" }, 5)
 	controller:Insert({ "List" }, "a")
 	controller:Insert({ "List" }, 1, "b")
 	check(controller:Remove({ "List" }) == "a", "controller Remove")
-	check(ui.N:Read() == 5 and controller:Get({ "N" }) == 5, "controller writes should land")
-	check(deepEqual(ui.List:Read(), { "b" }), "got " .. show(ui.List:Read()))
+	check(ui.N:Get() == 5 and controller:Get({ "N" }) == 5, "controller writes should land")
+	check(deepEqual(ui.List:Get(), { "b" }), "got " .. show(ui.List:Get()))
 	check(#log == 1 and log[1].A == 5, "controller writes should fire listeners")
 end)
 
@@ -678,7 +678,7 @@ test("controller writes take the table without copying it", function()
 	local ui, controller = DataState.new({})
 	local snapshot = { Players = { A = { Score = 1 } } }
 	controller:Set({}, snapshot)
-	check(rawequal(ui:Read(), snapshot), "root should be the adopted table")
+	check(rawequal(ui:Get(), snapshot), "root should be the adopted table")
 	check(table.isfrozen(snapshot) and table.isfrozen(snapshot.Players.A), "adopted tables are frozen")
 	expectError(function()
 		controller:Set("Players", 1)
@@ -701,7 +701,7 @@ test("OnWrite sees every change, before listeners, in applied order", function()
 	end)
 
 	ui.Coins = 150
-	check(ui.Coins:Read() == 100, "clamp should hold")
+	check(ui.Coins:Get() == 100, "clamp should hold")
 	local writes = {}
 	for _, entry in order do
 		if entry[1] == "write" then
@@ -735,13 +735,13 @@ test("RootMethods", function()
 	})
 	check(stream:AddTarget("p1") == "ok", "root method should return its result")
 	check(seen[1] == stream and seen[2] == "p1", "root method gets the root handle and arguments")
-	check(stream.AddTarget.Data:Read() == true, "a data key with the same name is still reachable")
+	check(stream.AddTarget.Data:Get() == true, "a data key with the same name is still reachable")
 	expectError(function()
 		stream.Score:AddTarget("p")
 	end, "attempt to index a number value with 'AddTarget'")
 	expectError(function()
-		DataState.new({}, { RootMethods = { Read = function() end } })
-	end, "can't replace the built-in method 'Read'")
+		DataState.new({}, { RootMethods = { Get = function() end } })
+	end, "can't replace the built-in method 'Get'")
 end)
 
 test("options are validated", function()
@@ -1024,7 +1024,7 @@ local function runSeed(seed, steps)
 				local old = model
 				model = copyDeep(value)
 				op.OldRef = old
-				state:Write(copyDeep(value))
+				state:Set(copyDeep(value))
 			elseif type(modelGet(model, path, #path - 1)) == "table" then
 				local parent = modelGet(model, path, #path - 1)
 				local key = path[#path]
@@ -1042,7 +1042,7 @@ local function runSeed(seed, steps)
 					if via == 1 then
 						handleAt(state, { table.unpack(path, 1, #path - 1) })[key] = copyDeep(value)
 					elseif via == 2 then
-						handleAt(state, path):Write(copyDeep(value))
+						handleAt(state, path):Set(copyDeep(value))
 					else
 						controller:Set(path, copyDeep(value))
 					end
@@ -1062,8 +1062,8 @@ local function runSeed(seed, steps)
 		end
 
 		-- The state must equal the model.
-		check(deepEqual(state:Read(), model), string.format("seed %d step %d (%s %s): state %s, model %s", seed, step,
-			op.Kind, pathText(op.Path or {}), show(state:Read()), show(model)))
+		check(deepEqual(state:Get(), model), string.format("seed %d step %d (%s %s): state %s, model %s", seed, step,
+			op.Kind, pathText(op.Path or {}), show(state:Get()), show(model)))
 
 		-- Work out the events each listener should have received.
 		local expected = {}

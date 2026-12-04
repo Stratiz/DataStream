@@ -3,7 +3,7 @@
 -- assignment uses its WRITE type. That's why arithmetic on a handle is typed to
 -- return `any` in src/Types.luau. If the LIMIT line stops erroring, Luau has
 -- fixed this and arithmetic can return number again.
-type Box = setmetatable<{ Read: (Box) -> number }, { __add: (Box, number) -> number }>
+type Box = setmetatable<{ Get: (Box) -> number }, { __add: (Box, number) -> number }>
 type T = { read x: Box, write x: number }
 local t: T = nil :: any
 t.x = 5

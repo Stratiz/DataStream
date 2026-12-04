@@ -8,9 +8,9 @@
         and path live in a weak-keyed side table, so every key a user indexes
         reaches __index and handles are collected when nothing holds them.
 
-        Method names are never reserved. node.Read is just the path
-        [..., "Read"] until it's called: calling it reads node, while indexing or
-        assigning it reaches a data key named "Read". When the value at node
+        Method names are never reserved. node.Get is just the path
+        [..., "Get"] until it's called: calling it reads node, while indexing or
+        assigning it reaches a data key named "Get". When the value at node
         isn't a table, a method name can only mean the method, so that handle is
         locked against indexing.
 
@@ -26,8 +26,8 @@ local Tree = require(script.Parent:WaitForChild("Tree"))
 --= Constants =--
 
 local METHODS = {
-	Read = true,
-	Write = true,
+	Get = true,
+	Set = true,
 	Changed = true,
 	ChildAdded = true,
 	ChildRemoved = true,
@@ -192,9 +192,9 @@ HandleMeta.__call = function(handle, self, ...)
 		error(string.format("%s: call methods with ':', e.g. node:%s(...)", state:Describe(target), tostring(method)), 2)
 	end
 
-	if method == "Read" then
+	if method == "Get" then
 		return state:Get(target)
-	elseif method == "Write" then
+	elseif method == "Set" then
 		CheckWritable(state)
 		state:Set(target, Ingest((...)))
 		return
@@ -238,12 +238,12 @@ end
 
 HandleMeta.__len = function(handle)
 	local info = Info[handle]
-	error(info.State:Describe(info.Path) .. ": attempt to get the length of a handle; use #node:Read()", 2)
+	error(info.State:Describe(info.Path) .. ": attempt to get the length of a handle; use #node:Get()", 2)
 end
 
 HandleMeta.__iter = function(handle)
 	local info = Info[handle]
-	error(info.State:Describe(info.Path) .. ": attempt to iterate a handle; iterate node:Read()", 2)
+	error(info.State:Describe(info.Path) .. ": attempt to iterate a handle; iterate node:Get()", 2)
 end
 
 HandleMeta.__add = Arithmetic("+", function(a, b) return a + b end)

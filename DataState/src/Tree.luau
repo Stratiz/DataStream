@@ -37,7 +37,7 @@ end
 
 local function RejectHandle(value: any, isHandle: IsHandle)
 	if isHandle(value) then
-		error("can't store a DataState handle as a value; store handle:Read() instead", 0)
+		error("can't store a DataState handle as a value; store handle:Get() instead", 0)
 	end
 end
 

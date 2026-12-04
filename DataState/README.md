@@ -22,7 +22,7 @@ ui.Coins:Changed(function(new, old)
     print("Coins went from", old, "to", new)
 end)
 
-print(ui.Tab:Read()) --> Shop
+print(ui.Tab:Get()) --> Shop
 ```
 
 ## Contents
@@ -51,12 +51,12 @@ forest install stratiz/datastate
 ```lua
 local match = DataState.new({ Round = { Number = 1, Teams = { Red = 0, Blue = 0 } } }, { Name = "Match" })
 
-match.Round.Number:Read()          --> 1
-match.Round.Teams:Read()           --> { Red = 0, Blue = 0 } (frozen)
-match:Read()                       --> the whole state (frozen)
+match.Round.Number:Get()          --> 1
+match.Round.Teams:Get()           --> { Red = 0, Blue = 0 } (frozen)
+match:Get()                       --> the whole state (frozen)
 
 match.Round.Number = 2             -- write
-match.Round.Number:Write(3)        -- same thing
+match.Round.Number:Set(3)        -- same thing
 match.Round.Teams.Red += 1         -- also -=, *=, /=
 match.Round.Teams = { Red = 0, Blue = 0, Green = 0 }
 match.Round.Teams.Green = nil      -- delete a key
@@ -106,16 +106,16 @@ Like `table.insert`, they need a proper array (keys `1..n`, no holes).
 Everything you read is frozen with `table.freeze`. Modifying it errors instead of silently going out of sync with the state; clone it if you need your own copy:
 
 ```lua
-local stats = match.Round.Teams:Read()
+local stats = match.Round.Teams:Get()
 stats.Red += 1                    -- error: attempt to modify a readonly table
 local copy = table.clone(stats)   -- fine
 ```
 
 Writes never modify a table, they replace it (sharing everything that didn't change), so:
 - reading costs nothing, at any depth, the root included;
-- anything you `:Read()` is a snapshot that stays exactly as it was;
+- anything you `:Get()` is a snapshot that stays exactly as it was;
 - tables you write are copied, so you keep yours;
-- writing a value you read from a state (`ui.Saved = ui.Draft:Read()`) stores it without copying.
+- writing a value you read from a state (`ui.Saved = ui.Draft:Get()`) stores it without copying.
 
 ## Types
 
@@ -138,13 +138,13 @@ ui.Toasts:Insert({ Text = 5 })            -- type error
 ui.Tab:Changed(function(new, old) end)    -- new and old are "Shop" | "Settings"
 ```
 
-Every handle is typed: `Read()` returns the field's type, writes are checked, `Insert` / `Remove` only exist on arrays and arithmetic only on numbers. Other exported types: `ReadOnlyState<T>`, `Node<T>` and `ReadOnlyNode<T>` (handles below the root), `Connection`, `Controller`, `Change`, `Options`.
+Every handle is typed: `Get()` returns the field's type, writes are checked, `Insert` / `Remove` only exist on arrays and arithmetic only on numbers. Other exported types: `ReadOnlyState<T>`, `Node<T>` and `ReadOnlyNode<T>` (handles below the root), `Connection`, `Controller`, `Change`, `Options`.
 
 Typed handles need Luau's new type solver. With the old solver your code type-checks as untyped, and the solver reports a few errors inside DataState's type module because it can't read type functions.
 
 Two current Luau limitations:
-- **Map and array entries are written with `:Write()` in typed code**: `ui.Scores[name]:Write(10)`, and `:Write(nil)` to delete. `ui.Scores[name] = 10` still works at runtime, but Luau can't yet type an indexer that reads as a handle and is written as a value. Named fields like `ui.Coins = 5` aren't affected, and `ui.Scores[name] += 1` is fine.
-- **Arithmetic is for updating a value** (`ui.Coins += 1`, also `-=`, `*=`, `/=`). To compute with a value, read it first: `ui.Coins:Read() + 1`.
+- **Map and array entries are written with `:Set()` in typed code**: `ui.Scores[name]:Set(10)`, and `:Set(nil)` to delete. `ui.Scores[name] = 10` still works at runtime, but Luau can't yet type an indexer that reads as a handle and is written as a value. Named fields like `ui.Coins = 5` aren't affected, and `ui.Scores[name] += 1` is fine.
+- **Arithmetic is for updating a value** (`ui.Coins += 1`, also `-=`, `*=`, `/=`). To compute with a value, read it first: `ui.Coins:Get() + 1`.
 
 ## Read-only states and the controller
 
@@ -198,9 +198,9 @@ Disconnects every listener. Using the state or any of its handles afterwards err
 
 ## Good to know
 
-- **Method names aren't reserved.** `node.Read` is only the method when you call it: `node.Read.Value`, `node.Read = 5` and `node.Read:Read()` all reach a data key named `Read`. (Typed code is the exception: there a field named like a method gets the method's type.)
-- **Call methods with `:`**. `node.Write(5)` errors instead of doing something surprising.
-- **Store values, not handles.** `ui.A = ui.B` errors; write `ui.A = ui.B:Read()`.
+- **Method names aren't reserved.** `node.Get` is only the method when you call it: `node.Get.Value`, `node.Get = 5` and `node.Get:Get()` all reach a data key named `Get`. (Typed code is the exception: there a field named like a method gets the method's type.)
+- **Call methods with `:`**. `node.Set(5)` errors instead of doing something surprising.
+- **Store values, not handles.** `ui.A = ui.B` errors; write `ui.A = ui.B:Get()`.
 - **Any key type works**, Instances included.
 - **Handles compare by path**: `ui.Tab == ui.Tab` is true.
 - **Indexing through a missing or non-table value errors**, like indexing nil in Lua: `ui.Tab.Foo` when `Tab` is a string.
