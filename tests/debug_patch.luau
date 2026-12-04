@@ -6,26 +6,34 @@ local function replaceOnce(source, old, new, label)
 	return string.sub(source, 1, start - 1) .. new .. string.sub(source, finish + 1)
 end
 
+local HELPER = "local function DebugPath(path) local parts = {} for _, key in path or {} do "
+	.. "table.insert(parts, tostring(key)) end return table.concat(parts, \".\") end\n"
+
 return function(path, source)
-	if not path:match("Client/init%.lua$") then
+	if not path:match("Client/Apply%.luau$") then
 		return source
 	end
+	source = HELPER .. source
 	source = replaceOnce(source,
-		"\t\t\tif not path or not ApplyUpdate(",
-		"\t\t\tif not path then warn(\"DEBUG no path\", pathMode, entry.PathId, entry.Path and DataStreamUtils.StringifyPathTable(entry.Path)) end\n"
-			.. "\t\t\tif not path or not ApplyUpdate(",
+		"            if not path or not ApplyUpdate(",
+		"            if not path then warn(\"DEBUG no path\", pathMode, entry.PathId, DebugPath(entry.Path)) end\n"
+			.. "            if not path or not ApplyUpdate(",
 		"apply")
 	source = replaceOnce(source,
-		"\t\tif type(currentArray) ~= \"table\" then\n\t\t\treturn false",
-		"\t\tif type(currentArray) ~= \"table\" then\n\t\t\twarn(\"DEBUG op target not a table\", DataStreamUtils.StringifyPathTable(path), opKind, position)\n\t\t\treturn false",
+		"        if type(array) ~= \"table\" then\n            return false",
+		"        if type(array) ~= \"table\" then\n            warn(\"DEBUG op target not a table\", DebugPath(path), opKind, position)\n            return false",
 		"op target")
 	source = replaceOnce(source,
-		"\t\t\tif position < 1 or position > #newArray + 1 then\n\t\t\t\treturn false",
-		"\t\t\tif position < 1 or position > #newArray + 1 then\n\t\t\t\tlocal keys = {} for k in pairs(newArray) do table.insert(keys, tostring(k)) end warn(\"DEBUG insert position\", DataStreamUtils.StringifyPathTable(path), position, #newArray, \"client keys\", table.concat(keys, \",\"))\n\t\t\t\treturn false",
+		"            if position < 1 or position > length + 1 then\n                return false",
+		"            if position < 1 or position > length + 1 then\n                warn(\"DEBUG insert position\", DebugPath(path), position, length)\n                return false",
 		"insert")
 	source = replaceOnce(source,
-		"\t\t\tif position < 1 or position > #newArray then\n\t\t\t\treturn false",
-		"\t\t\tif position < 1 or position > #newArray then\n\t\t\t\twarn(\"DEBUG remove position\", DataStreamUtils.StringifyPathTable(path), position, #newArray)\n\t\t\t\treturn false",
+		"            if position < 1 or position > length then\n                return false",
+		"            if position < 1 or position > length then\n                warn(\"DEBUG remove position\", DebugPath(path), position, length)\n                return false",
 		"remove")
+	source = replaceOnce(source,
+		"        if type(controller:Get(ParentOf(path))) ~= \"table\" then\n",
+		"        if type(controller:Get(ParentOf(path))) ~= \"table\" then\n            warn(\"DEBUG parent not a table\", DebugPath(path))\n",
+		"parent")
 	return source
 end

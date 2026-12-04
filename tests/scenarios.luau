@@ -7,7 +7,8 @@
     equal the server's, with no thread errors, no re-syncs, and (from an
     independent decode of the wire) no path id used before it was defined.
 
-    Usage, from the repository root (Lune is pinned in aftman.toml):
+    Usage, from the repository root (Lune is pinned in aftman.toml; run
+    forest install first):
         lune run tests/scenarios.luau                    every scenario, 40 fuzz seeds
         lune run tests/scenarios.luau seeds=200          more fuzzing
         lune run tests/scenarios.luau only=leaderboard   scenarios whose name contains the text
@@ -37,7 +38,7 @@ end
 local SRC = OPTIONS.src or "src"
 local FUZZ_SEEDS = tonumber(OPTIONS.seeds) or 40
 
-local WIRE_PATH = SRC .. "/Shared/DataStreamWire.lua"
+local WIRE_PATH = SRC .. "/Shared/Wire.luau"
 local Wire = if fs.isFile(WIRE_PATH) then luau.load(fs.readFile(WIRE_PATH), { debugName = "Wire" })() else nil
 
 -- Without the wire module (an older copy of the package), the wire checks are skipped.
@@ -54,57 +55,88 @@ local function check(condition, message)
 	if not condition then fail(message) end
 end
 
+local function expectError(fn, fragment)
+	local ok, err = pcall(fn)
+	check(not ok, "expected an error containing '" .. fragment .. "'")
+	check(tostring(err):find(fragment, 1, true),
+		"expected an error containing '" .. fragment .. "', got: " .. tostring(err))
+end
+
 -- Independent decoder: tracks the ids a client should hold, from the wire alone.
 local function attachTap(client)
-	local tap = { Live = {}, Defines = 0, Frees = 0, UnknownRefs = {} }
+	local tap = { Live = {}, Names = {}, Slots = {}, Defines = 0, Frees = 0, Unsubscribes = 0, UnknownRefs = {} }
 	client.TapState = tap
 	if not Wire then return end
-	local function liveFor(name)
-		tap.Live[name] = tap.Live[name] or {}
-		return tap.Live[name]
+	local function liveFor(epoch)
+		tap.Live[epoch] = tap.Live[epoch] or {}
+		return tap.Live[epoch]
+	end
+	local function slotOf(snapshot)
+		local key = snapshot.Key
+		return snapshot.Name .. "|" .. (if type(key) == "table" then "ref:" .. tostring(key[1]) else tostring(key))
+	end
+	local function subscribe(snapshot)
+		local slot = slotOf(snapshot)
+		local previous = tap.Slots[slot]
+		if previous and previous ~= snapshot.Epoch then
+			tap.Live[previous] = nil
+			tap.Names[previous] = nil
+		end
+		tap.Slots[slot] = snapshot.Epoch
+		tap.Names[snapshot.Epoch] = snapshot.Name
+		local live = liveFor(snapshot.Epoch)
+		for index = 1, #(snapshot.Paths or {}), 2 do
+			live[snapshot.Paths[index]] = true
+		end
 	end
 	client.Tap = function(message)
 		if message.Kind == "result" then
-			local requested = message.Request[1]
 			local value = message.Values[1]
 			if type(value) ~= "table" then return end
-			local snapshots = if requested then { [requested] = value } else value
-			for name, info in snapshots do
-				local live = liveFor(name)
-				for index = 1, #(info.Paths or {}), 2 do
-					live[info.Paths[index]] = true
-				end
+			for _, snapshot in (if message.Request[1] ~= nil then { value } else value) do
+				subscribe(snapshot)
 			end
 			return
 		end
-		local name = message.Remote:GetAttribute("StreamTarget")
-		local header = message.Args[1]
-		local live = liveFor(name)
-		local cursor = 0
+		local first = message.Args[1]
+		if type(first) == "table" then
+			if first.Kind == "S" then
+				subscribe(first)
+			elseif first.Kind == "U" then
+				tap.Unsubscribes += 1
+				tap.Live[first.Epoch] = nil
+				tap.Names[first.Epoch] = nil
+			end
+			return
+		end
+		local header = first
+		local epoch, cursor = Wire:ReadVarint(header, 0)
+		local held = tap.Names[epoch] ~= nil
+		local live = liveFor(epoch)
 		while cursor < buffer.len(header) do
 			local flags
-			_, cursor = Wire.ReadVarint(header, cursor)
-			flags, cursor = Wire.ReadU8(header, cursor)
+			_, cursor = Wire:ReadVarint(header, cursor)
+			flags, cursor = Wire:ReadU8(header, cursor)
 			local mode = bit32.band(flags, Wire.PATH_MODE_MASK)
 			if mode == Wire.PATH_BY_ID or mode == Wire.PATH_DEFINE then
 				local id
-				id, cursor = Wire.ReadVarint(header, cursor)
+				id, cursor = Wire:ReadVarint(header, cursor)
 				if mode == Wire.PATH_DEFINE then
 					live[id] = true
 					tap.Defines += 1
-				elseif not live[id] and client.Ready then
+				elseif not live[id] and client.Ready and held then
 					table.insert(tap.UnknownRefs, id)
 				end
 			end
 			if bit32.band(flags, Wire.OP_MASK) ~= 0 then
-				_, cursor = Wire.ReadVarint(header, cursor)
+				_, cursor = Wire:ReadVarint(header, cursor)
 			end
 			if bit32.btest(flags, Wire.HAS_FREES) then
 				local count
-				count, cursor = Wire.ReadVarint(header, cursor)
+				count, cursor = Wire:ReadVarint(header, cursor)
 				for _ = 1, count do
 					local id
-					id, cursor = Wire.ReadVarint(header, cursor)
+					id, cursor = Wire:ReadVarint(header, cursor)
 					live[id] = nil
 					tap.Frees += 1
 				end
@@ -116,9 +148,14 @@ local function attachTap(client)
 	end
 end
 
+-- Live path ids the client holds for the stream(s) it has under this name.
 local function liveCount(client, name)
 	local count = 0
-	for _ in client.TapState.Live[name] or {} do count += 1 end
+	for epoch, epochName in client.TapState.Names do
+		if epochName == name then
+			for _ in client.TapState.Live[epoch] or {} do count += 1 end
+		end
+	end
 	return count
 end
 
@@ -126,25 +163,31 @@ local DEBUG_PATCH = if OPTIONS.debug then require("./debug_patch") else nil
 
 -- Re-introduce one known bug, to prove the suite catches it.
 local MUTATIONS = {
-	nocoalescefix = { "Server/DataStreamMeta.lua",
-		"if entry.Op and #entry.PathTable < #pathTable and IsPathPrefixOf(entry.PathTable, pathTable) then",
+	nocoalescefix = { "Server/Queue.luau",
+		"if entry.Op and #entry.Path < #path and IsPathPrefixOf(entry.Path, path) then",
 		"if false then" },
-	staledefs = { "Client/init.lua",
-		"if pathMode == DataStreamWire.PATH_DEFINE then",
-		"if pathMode == DataStreamWire.PATH_DEFINE and (LastSequence[name] == nil or entry.Sequence > LastSequence[name]) then" },
-	nofrees = { "Server/DataStreamPathIds.lua",
-		"function DataStreamPathIds.FreeStale(dictionary : Dictionary, pathTable : {any}, value : any) : {number}?\n",
-		"function DataStreamPathIds.FreeStale(dictionary : Dictionary, pathTable : {any}, value : any) : {number}?\n    do return nil end\n" },
-	noholefix = { "Server/DataStreamMeta.lua",
+	staledefs = { "Client/Apply.luau",
+		"if pathMode == Wire.PATH_DEFINE then",
+		"if pathMode == Wire.PATH_DEFINE and (mirror.LastSequence == nil or entry.Sequence > mirror.LastSequence) then" },
+	nofrees = { "Server/PathIds.luau",
+		"function PathIds:FreeStale(pathTable : {any}, value : any) : {number}?\n",
+		"function PathIds:FreeStale(pathTable : {any}, value : any) : {number}?\n    do return nil end\n" },
+	noholefix = { "Server/Transport.luau",
 		"elseif sawInstance then\n                return false",
 		"elseif sawInstance then" },
+	noswitch = { "Server/Queue.luau",
+		"            slot.After = if event.Kind == \"S\" then stream else nil",
+		"            if event.Kind == \"U\" and slot.Before == stream and slot.After == nil then slot.Before:GetRemote():FireClient(player, { Kind = \"U\", Epoch = stream:GetEpoch() }) end\n            slot.After = if event.Kind == \"S\" then stream else nil" },
+	noepochcheck = { "Client/init.luau",
+		"if mirror.Epoch ~= epoch then",
+		"if false then" },
 }
 local MUTATION = if OPTIONS.mutate then assert(MUTATIONS[OPTIONS.mutate], "unknown mutation " .. OPTIONS.mutate) else nil
 
 -- Cuts the path id cap to 8 so the inline-path fallback gets exercised.
 local CAP_PATCH = {
 	Patch = function(path, source)
-		if path:match("DataStreamPathIds%.lua$") then
+		if path:match("PathIds%.luau$") then
 			local patched, count = source:gsub("local MAX_LIVE_IDS = 65536", "local MAX_LIVE_IDS = 8")
 			assert(count == 1, "cap constant not found")
 			return patched
@@ -193,7 +236,7 @@ local function verify(rt, streams, label)
 	for index, warning in rt.Warnings do
 		local message = warning.Message
 		if message:find("re%-syncing") or message:find("Path error") or message:find("Malformed")
-			or message:find("Invalid repair") or message:find("Last step is nil") then
+			or message:find("Invalid repair") then
 			local context = {}
 			for back = math.max(1, index - 4), index - 1 do
 				if rt.Warnings[back].World == warning.World then
@@ -209,14 +252,25 @@ local function verify(rt, streams, label)
 			(label or "") .. " client referenced unknown id " .. tostring(client.TapState.UnknownRefs[1]))
 		for _, stream in streams do
 			local serverValue, clientValue
-			if stream.Player then
+			local clientStream
+			if stream.Handles then
+				for _, handle in stream.Handles do
+					if handle:HasTarget(client.Player) then
+						serverValue = handle:Get()
+					end
+				end
+				clientStream = client.DataStream[stream.Name]
+			elseif stream.Player then
 				local owned = rt.DataStream[stream.Name][client.Player]
-				serverValue = owned and owned:Read()
+				serverValue = owned and owned:Get()
+				local lookup = client.DataStream[stream.Name]
+				clientStream = lookup and lookup[client.Player]
 			else
-				serverValue = rt.DataStream[stream.Name]:Read()
+				local server = rt.DataStream[stream.Name]
+				serverValue = if server and server:HasTarget(client.Player) then server:Get() else nil
+				clientStream = client.DataStream[stream.Name]
 			end
-			local clientStream = client.DataStream[stream.Name]
-			clientValue = clientStream and clientStream:Read()
+			clientValue = clientStream and clientStream:Get()
 			local same, where = Runtime.DeepEqual(serverValue, clientValue)
 			check(same, (label or "") .. " " .. stream.Name .. " differs for client "
 				.. client.UserId .. " at " .. tostring(where))
@@ -252,7 +306,7 @@ end
 
 test("nested writes, nil writes and Changed values reach clients", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Game", { Round = { Number = 1, Teams = { Red = { Score = 0 } } } })
+	rt.DataStream:MakeStream("Game", { Round = { Number = 1, Teams = { Red = { Score = 0 } } } }, { Default = true })
 	local client = rt.AddClient()
 	rt.Settle()
 	check(client.Ready, "client never finished loading")
@@ -283,7 +337,7 @@ end)
 
 test("repeat writes to one path send its id, not the path", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Stats", { Server = { Uptime = 0 } })
+	rt.DataStream:MakeStream("Stats", { Server = { Uptime = 0 } }, { Default = true })
 	local client = rt.AddClient()
 	rt.Settle()
 
@@ -300,7 +354,7 @@ end)
 
 test("array ops and writes in the same frame (coalescing across ops)", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Lists", { Arr = { "a", "b", "c", "d" }, Nested = { { V = 1 }, { V = 2 } } })
+	rt.DataStream:MakeStream("Lists", { Arr = { "a", "b", "c", "d" }, Nested = { { V = 1 }, { V = 2 } } }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -327,7 +381,7 @@ end)
 
 test("snapshot taken between a write and its flush", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Live", { Counter = 0, Items = {} })
+	rt.DataStream:MakeStream("Live", { Counter = 0, Items = {} }, { Default = true })
 	local early = rt.AddClient()
 	rt.Settle()
 
@@ -352,7 +406,7 @@ end)
 
 test("UserId-keyed leaderboard: ids are freed as players leave", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Leaderboard", {})
+	rt.DataStream:MakeStream("Leaderboard", {}, { Default = true })
 	local observer = rt.AddClient()
 	rt.Settle()
 
@@ -387,9 +441,14 @@ test("UserId-keyed leaderboard: ids are freed as players leave", function()
 		"newest client's snapshot ids (" .. liveCount(newest, "Leaderboard") .. ") should match observer (" .. live .. ")")
 end)
 
-test("player streams: per-player data, stream removed and re-made", function()
+test("player keyed streams: per-player data, stream destroyed and re-made", function()
 	local rt = newRuntime()
-	rt.DataStream:AddPlayerStreamTemplate("PlayerData", { Coins = 0, Stats = { Level = 1, XP = 0 }, Inventory = {} })
+	local function template()
+		return { Coins = 0, Stats = { Level = 1, XP = 0 }, Inventory = {} }
+	end
+	rt.Server.Players.PlayerAdded:Connect(function(player)
+		rt.DataStream:MakeStream("PlayerData", template(), { Key = player, Targets = { player } })
+	end)
 	local a = rt.AddClient()
 	local b = rt.AddClient()
 	rt.Settle()
@@ -407,23 +466,31 @@ test("player streams: per-player data, stream removed and re-made", function()
 	data[b.Player].Inventory:Remove(1)
 	rt.Frame()
 	verify(rt, { { Name = "PlayerData", Player = true } })
+	check(a.DataStream.PlayerData[b.Player] == nil, "a must not receive b's data")
 
-	-- remove and re-make a's stream: ids clear, then get re-defined
-	rt.DataStream:RemoveStreamForPlayer("PlayerData", a.Player)
+	-- destroy and re-make a's stream: ids clear, then get re-defined
+	data[a.Player]:Destroy()
 	rt.Settle()
-	check(liveCount(a, "PlayerData") == 0, "ids should clear when the stream is removed, have " .. liveCount(a, "PlayerData"))
-	rt.DataStream:MakeStreamForPlayer("PlayerData", a.Player, { Coins = 5, Stats = { Level = 2, XP = 0 }, Inventory = {} })
+	check(liveCount(a, "PlayerData") == 0, "ids should clear when the stream is destroyed, have " .. liveCount(a, "PlayerData"))
+	check(a.DataStream.PlayerData[a.Player] == nil, "destroyed stream should be gone on the client")
+	rt.DataStream:MakeStream("PlayerData", { Coins = 5, Stats = { Level = 2, XP = 0 }, Inventory = {} },
+		{ Key = a.Player, Targets = { a.Player } })
 	rt.Settle()
 	data[a.Player].Coins = 6
 	data[a.Player].Stats.XP = 1
 	rt.Settle()
 	verify(rt, { { Name = "PlayerData", Player = true } })
+
+	-- leaving destroys a Player keyed stream
+	rt.RemoveClient(b)
+	rt.Settle()
+	check(data[b.Player] == nil, "b's stream should be destroyed when b leaves")
 end)
 
 test("Instance keys and values (inline paths, repairs)", function()
 	local rt = newRuntime()
 	local partA, partB = rt.NewPart("A"), rt.NewPart("B")
-	rt.DataStream:MakeGlobalStream("World", { Owners = {}, Focus = false })
+	rt.DataStream:MakeStream("World", { Owners = {}, Focus = false }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -442,7 +509,7 @@ end)
 test("arrays with an Instance before other elements", function()
 	local rt = newRuntime()
 	local part = rt.NewPart("Sword")
-	rt.DataStream:MakeGlobalStream("Loadout", { Slots = {} })
+	rt.DataStream:MakeStream("Loadout", { Slots = {} }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -460,7 +527,7 @@ end)
 
 test("global root write frees ids for dropped keys", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Config", { A = { X = 1 }, B = { Y = 2 } })
+	rt.DataStream:MakeStream("Config", { A = { X = 1 }, B = { Y = 2 } }, { Default = true })
 	local client = rt.AddClient()
 	rt.Settle()
 
@@ -468,7 +535,7 @@ test("global root write frees ids for dropped keys", function()
 	rt.DataStream.Config.B.Y = 3
 	rt.Frame()
 	check(liveCount(client, "Config") == 2, "expected 2 live ids, got " .. liveCount(client, "Config"))
-	rt.DataStream.Config = { A = { X = 5 } }
+	rt.DataStream.Config:Set({ A = { X = 5 } })
 	rt.Settle()
 	verify(rt, { { Name = "Config" } })
 	check(liveCount(client, "Config") == 1, "B.Y's id should be freed, live = " .. liveCount(client, "Config"))
@@ -479,7 +546,7 @@ end)
 
 test("server Changed listener that clamps the value it heard", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Shop", { Coins = 0 })
+	rt.DataStream:MakeStream("Shop", { Coins = 0 }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -492,18 +559,18 @@ test("server Changed listener that clamps the value it heard", function()
 
 	shop.Coins = 150
 	rt.Settle()
-	check(shop.Coins:Read() == 100, "listener should clamp Coins to 100 after a set")
+	check(shop.Coins:Get() == 100, "listener should clamp Coins to 100 after a set")
 	verify(rt, { { Name = "Shop" } }, "after set:")
 
-	shop.Coins:Write(200)
+	shop.Coins:Set(200)
 	rt.Settle()
-	check(shop.Coins:Read() == 100, "listener should clamp Coins to 100 after :Write")
+	check(shop.Coins:Get() == 100, "listener should clamp Coins to 100 after :Write")
 	verify(rt, { { Name = "Shop" } }, "after :Write:")
 end)
 
 test("server ChildAdded/ChildRemoved listeners that write back", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Lobby", { Rooms = {}, Channels = { General = { Topic = "hi" } } })
+	rt.DataStream:MakeStream("Lobby", { Rooms = {}, Channels = { General = { Topic = "hi" } } }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -521,18 +588,18 @@ test("server ChildAdded/ChildRemoved listeners that write back", function()
 
 	lobby.Rooms.Arena = { Open = true }
 	rt.Settle()
-	check(lobby.Rooms.Arena.Open:Read() == false, "ChildAdded listener should close the new room")
+	check(lobby.Rooms.Arena.Open:Get() == false, "ChildAdded listener should close the new room")
 	verify(rt, { { Name = "Lobby" } }, "after add:")
 
 	lobby.Channels.General = nil
 	rt.Settle()
-	check(lobby.Channels.General.Topic:Read() == "hi", "ChildRemoved listener should restore General")
+	check(lobby.Channels.General.Topic:Get() == "hi", "ChildRemoved listener should restore General")
 	verify(rt, { { Name = "Lobby" } }, "after remove:")
 end)
 
 test("server Changed listeners that Insert/Remove during an array op", function()
 	local rt = newRuntime()
-	rt.DataStream:MakeGlobalStream("Feed", { Log = { "a", "b" }, Recent = { 1, 2, 3 } })
+	rt.DataStream:MakeStream("Feed", { Log = { "a", "b" }, Recent = { 1, 2, 3 } }, { Default = true })
 	rt.AddClient()
 	rt.Settle()
 
@@ -555,14 +622,358 @@ test("server Changed listeners that Insert/Remove during an array op", function(
 
 	feed.Log:Insert("c")
 	rt.Settle()
-	check(Runtime.DeepEqual(feed.Log:Read(), { "marker", "a", "b", "c" }), "Log should be marker, a, b, c")
+	check(Runtime.DeepEqual(feed.Log:Get(), { "marker", "a", "b", "c" }), "Log should be marker, a, b, c")
 	verify(rt, { { Name = "Feed" } }, "after Insert:")
 
 	feed.Recent:Insert(4)
 	feed.Recent:Insert(5)
 	rt.Settle()
-	check(Runtime.DeepEqual(feed.Recent:Read(), { 3, 4, 5 }), "Recent should be trimmed to 3, 4, 5")
+	check(Runtime.DeepEqual(feed.Recent:Get(), { 3, 4, 5 }), "Recent should be trimmed to 3, 4, 5")
 	verify(rt, { { Name = "Feed" } }, "after trim:")
+end)
+
+------------------------------------------------------------------ v3 targets and keys
+
+-- Epoch of the unkeyed stream a client holds under a name, from the wire.
+local function epochOf(client, name)
+	return client.TapState.Slots[name .. "|nil"]
+end
+
+test("Default streams reach every player and late joiners; others only their targets", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local shared = rt.DataStream:MakeStream("Shared", { V = 1 }, { Default = true })
+	local private = rt.DataStream:MakeStream("Private", { V = 1 }, { Targets = { a.Player } })
+	rt.Settle()
+	check(a.DataStream.Shared ~= nil and a.DataStream.Private ~= nil, "a should have both streams")
+	shared.V = 2
+	private.V = 2
+	local b = rt.AddClient()
+	rt.Settle()
+	check(b.DataStream.Shared ~= nil and b.DataStream.Shared.V:Get() == 2, "a late joiner should get the Default stream")
+	check(b.DataStream.Private == nil, "a late joiner should not get a targeted stream")
+	verify(rt, { { Name = "Shared" }, { Name = "Private" } })
+end)
+
+test("targets added and removed with writes in flight", function()
+	local rt = newRuntime()
+	local a, b = rt.AddClient(), rt.AddClient()
+	rt.Settle()
+	local feed = rt.DataStream:MakeStream("Feed", { Count = 0, Log = {} })
+	for round = 1, 40 do
+		local client = if round % 2 == 0 then a else b
+		feed.Count = round
+		if feed:HasTarget(client.Player) then
+			feed.Log:Insert("r" .. round)
+			feed:RemoveTarget(client.Player)
+			feed.Count += 1
+		else
+			feed:AddTarget(client.Player)
+			feed.Log:Insert("a" .. round)
+		end
+		if #feed.Log:Get() > 5 then
+			feed.Log:Remove(1)
+		end
+		rt.Frame(round % 3 == 0)
+		verify(rt, { { Name = "Feed" } }, "round " .. round .. ":")
+	end
+	rt.Settle()
+	verify(rt, { { Name = "Feed" } })
+end)
+
+test("removed and added back in one frame: same handle, no events, latest writes", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local status = rt.DataStream:MakeStream("Status", { Mode = "idle", Score = 1 }, { Targets = { a.Player } })
+	rt.Settle()
+	local handle = a.DataStream.Status
+	local added, removed, scoreChanges = 0, 0, 0
+	a.DataStream.StreamAdded:Connect(function() added += 1 end)
+	a.DataStream.StreamRemoved:Connect(function() removed += 1 end)
+	handle.Score:Changed(function() scoreChanges += 1 end)
+
+	status.Mode = "busy"
+	status:RemoveTarget(a.Player)
+	status.Mode = "away"
+	status:AddTarget(a.Player)
+	status.Mode = "back"
+	rt.Settle()
+	check(a.DataStream.Status == handle, "the client handle should stay the same")
+	check(handle.Mode:Get() == "back", "Mode should be 'back', got " .. tostring(handle.Mode:Get()))
+	check(added == 0 and removed == 0, "expected no StreamAdded/StreamRemoved, got " .. added .. "/" .. removed)
+	check(scoreChanges == 0, "Score didn't change, but Changed fired " .. scoreChanges .. " times")
+	check(a.TapState.Unsubscribes == 0, "a same-frame re-add shouldn't send an unsubscribe")
+	verify(rt, { { Name = "Status" } })
+end)
+
+test("switching between two streams of one name in a frame: one snapshot, one Changed per value", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red", Score = 3, Roster = { "x" } }, { Targets = { a.Player } })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue", Score = 7, Roster = { "y", "z" } })
+	rt.Settle()
+	red.Score = 4
+	rt.Settle()
+
+	local team = a.DataStream.Team
+	check(team ~= nil and team.Name:Get() == "Red", "a should start on Red")
+	local scores, names, added, removed = {}, 0, 0, 0
+	team.Score:Changed(function(new, old) table.insert(scores, { new, old }) end)
+	team.Name:Changed(function() names += 1 end)
+	a.DataStream.StreamAdded:Connect(function() added += 1 end)
+	a.DataStream.StreamRemoved:Connect(function() removed += 1 end)
+
+	red.Score = 5
+	red:RemoveTarget(a.Player)
+	blue.Score = 8
+	blue:AddTarget(a.Player)
+	blue.Score = 9
+	rt.Settle()
+
+	local spec = { { Name = "Team", Handles = { red, blue } } }
+	verify(rt, spec)
+	check(a.DataStream.Team == team, "the held handle should now read Blue")
+	check(team.Name:Get() == "Blue", "Name should be Blue")
+	check(#scores == 1 and scores[1][1] == 9 and scores[1][2] == 4,
+		"expected one Score change 4 -> 9, got " .. #scores)
+	check(names == 1, "expected one Name change, got " .. names)
+	check(added == 0 and removed == 0, "a switch shouldn't fire StreamAdded/StreamRemoved")
+	check(a.TapState.Unsubscribes == 0, "a switch should send only the new snapshot")
+	check(liveCount(a, "Team") == 1, "only Blue's ids should be live, have " .. liveCount(a, "Team"))
+
+	red.Score = 100
+	blue.Roster:Insert("w")
+	rt.Settle()
+	verify(rt, spec, "after switch:")
+	check(team.Score:Get() == 9, "Red's writes must not reach a")
+end)
+
+test("Destroy: clients drop the stream, and the name can be made again", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local round = rt.DataStream:MakeStream("Round", { N = 1 }, { Default = true })
+	rt.Settle()
+	local handle = a.DataStream.Round
+	local removed = {}
+	a.DataStream.StreamRemoved:Connect(function(name) table.insert(removed, name) end)
+
+	round.N = 2
+	round:Destroy()
+	rt.Settle()
+	check(a.DataStream.Round == nil, "the client lookup should be nil after Destroy")
+	check(next(handle:Get()) == nil, "a held handle should read empty")
+	check(#removed == 1 and removed[1] == "Round", "StreamRemoved should fire once")
+	check(rt.DataStream.Round == nil, "the server lookup should be nil after Destroy")
+	expectError(function() round.N = 3 end, "destroyed")
+
+	rt.DataStream:MakeStream("Round", { N = 10 }, { Default = true })
+	rt.AddClient()
+	rt.Settle()
+	check(a.DataStream.Round == handle and handle.N:Get() == 10, "the remade stream should reach the same handle")
+	verify(rt, { { Name = "Round" } })
+end)
+
+test("one stream per name and key per player; misuse errors and leaves nothing behind", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red" }, { Targets = { a.Player } })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue" })
+	expectError(function() blue:AddTarget(a.Player) end, "already holds a stream named Team")
+	expectError(function() return rt.DataStream.Team end, "several streams are named Team")
+
+	local solo = rt.DataStream:MakeStream("Solo", { V = 1 }, { Targets = { a.Player } })
+	expectError(function()
+		rt.DataStream:MakeStream("Solo", { V = 2 }, { Targets = { a.Player } })
+	end, "already holds a stream named Solo")
+	check(rt.DataStream.Solo == solo, "a failed MakeStream must not register a stream")
+
+	expectError(function() rt.DataStream:MakeStream("Team", {}, { Key = a.Player }) end, "unkeyed elsewhere")
+	expectError(function() rt.DataStream:MakeStream("MakeStream", {}) end, "DataStream has a member with that name")
+	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Bogus = true }) end, "unknown option 'Bogus'")
+	expectError(function() rt.DataStream:MakeStream("Odd", {}, { Key = {} }) end, "can't be a table")
+	expectError(function() return rt.DataStream.Nope end, "WaitForStream")
+	expectError(function() rt.DataStream.Team = {} end, "can't assign")
+
+	-- the same key under another name, and another key under the same name, are fine
+	rt.DataStream:MakeStream("Loadout", { Slot = 1 }, { Key = a.Player, Targets = { a.Player } })
+	rt.DataStream:MakeStream("Loadout", { Slot = 2 }, { Key = "spare", Targets = { a.Player } })
+	red:RemoveTarget(a.Player)
+	blue:AddTarget(a.Player)
+	rt.Settle()
+	check(a.DataStream.Team.Name:Get() == "Blue", "a should be on Blue")
+	check(a.DataStream.Loadout[a.Player].Slot:Get() == 1 and a.DataStream.Loadout.spare.Slot:Get() == 2,
+		"both Loadout keys should reach a")
+	verify(rt, { { Name = "Team", Handles = { red, blue } }, { Name = "Solo" } })
+end)
+
+test("Instance keyed streams: replicated, arriving late, streamed out and back, destroyed", function()
+	local rt = newRuntime({ RealInstances = true })
+	local a = rt.AddClient()
+	rt.Settle()
+	local added, removed = {}, {}
+	a.DataStream.StreamAdded:Connect(function(name, key) table.insert(added, key) end)
+	a.DataStream.StreamRemoved:Connect(function(name, key) table.insert(removed, key) end)
+
+	local function newModel(name, parent)
+		local model = rt.NewInstance("Model", name, rt.Server)
+		rt.InstanceState[model].RuntimeCreated = true
+		rt.SetParent(model, parent)
+		return model
+	end
+
+	-- replicated before the stream is made
+	local npc = newModel("Npc", rt.Server.ReplicatedStorage)
+	local npcHealth = rt.DataStream:MakeStream("Health", { Value = 100 }, { Key = npc, Targets = { a.Player } })
+	rt.Settle()
+	local clientNpc = a.World.ReplicatedStorage:FindFirstChild("Npc")
+	check(clientNpc ~= nil and clientNpc ~= npc, "the client should have its own copy of Npc")
+	check(a.DataStream.Health[clientNpc] ~= nil and a.DataStream.Health[clientNpc].Value:Get() == 100,
+		"lookup by the client's Instance")
+	check(#added == 1 and added[1] == clientNpc, "StreamAdded should carry the client's Instance")
+	check(rt.DataStream.Health[npc] == npcHealth, "server lookup by key")
+
+	-- made before its key reaches the client (Workspace doesn't replicate here)
+	local boss = newModel("Boss", rt.Server.Workspace)
+	local bossHealth = rt.DataStream:MakeStream("Health", { Value = 500 }, { Key = boss, Targets = { a.Player } })
+	bossHealth.Value = 450
+	npcHealth.Target = boss
+	rt.Settle()
+	check(#added == 1, "no StreamAdded until the key replicates")
+	check(rt.Errors[1] == nil, "errors: " .. tostring(rt.Errors[1]))
+	rt.SetParent(boss, rt.Server.ReplicatedStorage)
+	bossHealth.Value = 400
+	rt.Settle()
+	local clientBoss = a.World.ReplicatedStorage:FindFirstChild("Boss")
+	check(clientBoss ~= nil, "Boss should replicate")
+	check(#added == 2 and added[2] == clientBoss, "StreamAdded once the key arrives")
+	check(a.DataStream.Health[clientBoss].Value:Get() == 400, "Boss health should be 400")
+	check(a.DataStream.Health[clientNpc].Target:Get() == clientBoss, "an Instance value resolves when it arrives")
+
+	-- streamed out and back in: the same stream, now under the new copy
+	rt.StreamOut(npc, a)
+	npcHealth.Value = 90
+	rt.Settle()
+	rt.StreamIn(npc, a)
+	rt.Settle()
+	local returned = a.World.ReplicatedStorage:FindFirstChild("Npc")
+	check(returned ~= nil and returned ~= clientNpc, "Npc should come back as a new object")
+	check(a.DataStream.Health[returned].Value:Get() == 90, "lookup by the returned Instance")
+	check(#added == 2, "streaming back in isn't a new stream")
+
+	-- destroying the key destroys the stream everywhere
+	boss:Destroy()
+	rt.Settle()
+	check(rt.DataStream.Health[boss] == nil, "the server stream should go with its key")
+	check(#removed == 1 and removed[1] == clientBoss, "StreamRemoved with the key, got " .. #removed)
+	check(a.DataStream.Health[clientBoss] == nil, "the client stream should go with its key")
+	expectError(function() bossHealth.Value = 1 end, "destroyed")
+	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
+end)
+
+test("a key that never replicates errors when targeted; unparented keys are fine", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local secret = rt.NewInstance("Folder", "Secret", rt.Server)
+	rt.SetParent(secret, rt.Server.ServerStorage)
+	expectError(function()
+		rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret, Targets = { a.Player } })
+	end, "never replicates to clients")
+	expectError(function()
+		rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret, Default = true })
+	end, "never replicates to clients")
+	local vault = rt.DataStream:MakeStream("Vault", { Gold = 1 }, { Key = secret })
+	expectError(function() vault:AddTarget(a.Player) end, "never replicates to clients")
+	check(rt.DataStream.Vault[secret] == vault, "an untargeted server only stream is fine")
+
+	local loose = rt.NewInstance("Model", "Loose", rt.Server)
+	local looseStream = rt.DataStream:MakeStream("Vault", { Gold = 2 }, { Key = loose, Targets = { a.Player } })
+	rt.Settle()
+	check(looseStream:HasTarget(a.Player), "an unparented key can be targeted")
+end)
+
+test("Player keyed streams go when the key player leaves", function()
+	local rt = newRuntime()
+	local a, b = rt.AddClient(), rt.AddClient()
+	rt.Settle()
+	-- b spectates a: keyed by a, sent to b
+	local spectate = rt.DataStream:MakeStream("Spectate", { Health = 100 }, { Key = a.Player, Targets = { b.Player } })
+	rt.Settle()
+	check(b.DataStream.Spectate[a.Player] ~= nil, "b should see a's Spectate stream")
+	spectate.Health = 50
+	rt.RemoveClient(a)
+	rt.Settle()
+	check(b.DataStream.Spectate[a.Player] == nil, "b's copy should go when a leaves")
+	check(rt.DataStream.Spectate[a.Player] == nil, "the server stream should go when a leaves")
+	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
+end)
+
+test("GetData only serves streams the player receives", function()
+	local rt = newRuntime()
+	local a, b = rt.AddClient(), rt.AddClient()
+	rt.Settle()
+	rt.DataStream:MakeStream("Secret", { Code = 42 }, { Targets = { a.Player } })
+	rt.DataStream:MakeStream("Open", { V = 1 }, { Default = true })
+	rt.Settle()
+	local folder = rt.Server.ReplicatedStorage:FindFirstChild("_TABLE_REPLICATION_REMOTES")
+	local getData = rt.InstanceState[folder:FindFirstChild("FunctionGetData")].Props.OnServerInvoke
+	local epoch = epochOf(a, "Secret")
+	check(epoch ~= nil, "a should hold Secret")
+
+	check(getData(a.Player, epoch).Data.Code == 42, "a can re-sync Secret")
+	check(getData(b.Player, epoch) == nil, "b must not get Secret by its epoch")
+	for _, snapshot in getData(b.Player) do
+		check(snapshot.Name ~= "Secret", "b's initial fetch must not include Secret")
+	end
+	check(getData(b.Player, "junk") == nil and getData(b.Player, {}) == nil and getData(b.Player, 1e9) == nil,
+		"bad epochs get nothing")
+end)
+
+test("a re-sync reply that arrives after a switch is ignored", function()
+	local rt = newRuntime({
+		Patch = function(path, source)
+			if path:match("Client/Apply%.luau$") then
+				local anchor = "function Apply:Batch(mirror, header : buffer, start : number, items : { any }?) : boolean\n"
+				local start, finish = source:find(anchor, 1, true)
+				assert(start, "Apply:Batch anchor not found")
+				source = source:sub(1, finish)
+					.. "    if _G.DataStreamFailBatch and _G.DataStreamFailBatch(mirror) then return false end\n"
+					.. source:sub(finish + 1)
+			end
+			return source
+		end,
+	})
+	local a = rt.AddClient()
+	rt.Settle()
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red" }, { Targets = { a.Player } })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue" })
+	rt.Settle()
+
+	-- Red's next batch fails on the client, which asks for a fresh Red snapshot.
+	_G.DataStreamFailBatch = function(mirror)
+		_G.DataStreamFailBatch = nil
+		return true
+	end
+	red.Score = 1
+	rt.Frame()
+	check(#rt.ServerInbound == 1, "the client should be re-syncing")
+	-- The server answers with Red, then switches a to Blue; the answer lands last.
+	a.HoldResults = true
+	rt.ProcessServerInbound()
+	red:RemoveTarget(a.Player)
+	blue:AddTarget(a.Player)
+	rt.Settle()
+	check(a.DataStream.Team.Name:Get() == "Blue", "a should be on Blue")
+	a.HoldResults = false
+	rt.Settle()
+	_G.DataStreamFailBatch = nil
+	check(a.DataStream.Team.Name:Get() == "Blue", "a stale re-sync reply must not undo the switch")
+	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
 end)
 
 ------------------------------------------------------------------ fuzz
@@ -654,17 +1065,25 @@ local function fuzz(seed, options)
 	local rng = Rng.new(seed)
 	local rt = newRuntime(options)
 	local parts = { rt.NewPart("P1"), rt.NewPart("P2") }
-	rt.DataStream:MakeGlobalStream("Fuzz", { arr = {} })
+	rt.DataStream:MakeStream("Fuzz", { arr = {} }, { Default = true })
+	-- two streams named Team; each player is on at most one
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red", Roster = {} })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue", Roster = {} })
+	local teams = { red, blue }
+	rt.Server.Players.PlayerAdded:Connect(function(player)
+		rt.DataStream:MakeStream("Mine", { Coins = 0, Bag = {} }, { Key = player, Targets = { player } })
+	end)
+	local specs = { { Name = "Fuzz" }, { Name = "Team", Handles = teams }, { Name = "Mine", Player = true } }
 	rt.AddClient()
 	rt.Settle(2)
 
 	for frame = 1, 60 do
 		for _ = 1, rng:NextInteger(0, 6) do
-			local root = rt.DataStream.Fuzz:Read()
+			local root = rt.DataStream.Fuzz:Get()
 			local roll = rng:NextNumber()
 			if roll < 0.02 then
 				log("frame", frame, "ROOT write")
-				rt.DataStream.Fuzz = { arr = {}, x = randomTree(rng, 2, parts) }
+				rt.DataStream.Fuzz:Set({ arr = {}, x = randomTree(rng, 2, parts) })
 				continue
 			end
 			local tables = tablePaths(root, {}, {})
@@ -703,6 +1122,63 @@ local function fuzz(seed, options)
 				node[key] = value
 			end
 		end
+		for _ = 1, rng:NextInteger(0, 2) do
+			local team = teams[rng:NextInteger(1, 2)]
+			local roll = rng:NextNumber()
+			local roster = team.Roster:Get()
+			if roll < 0.4 then
+				team.Roster:Insert(rng:NextInteger(0, 9))
+			elseif roll < 0.6 and #roster > 0 then
+				team.Roster:Remove(rng:NextInteger(1, #roster))
+			else
+				team[KEYS[rng:NextInteger(1, #KEYS)]] = randomTree(rng, 2, parts)
+			end
+		end
+		-- target changes, with writes between the removal and the addition
+		if rng:NextNumber() < 0.4 then
+			local client = rt.Clients[rng:NextInteger(1, #rt.Clients)]
+			local player = client.Player
+			local current = if red:HasTarget(player) then red elseif blue:HasTarget(player) then blue else nil
+			local roll = rng:NextNumber()
+			if current and roll < 0.5 then
+				local other = if current == red then blue else red
+				log("frame", frame, "SWITCH", client.UserId, current.Name:Get(), "->", other.Name:Get())
+				current:RemoveTarget(player)
+				other.Score = frame
+				other:AddTarget(player)
+			elseif current and roll < 0.7 then
+				log("frame", frame, "READD", client.UserId, current.Name:Get())
+				current:RemoveTarget(player)
+				current.Score = frame
+				current:AddTarget(player)
+			elseif current then
+				log("frame", frame, "LEAVE TEAM", client.UserId, current.Name:Get())
+				current:RemoveTarget(player)
+			else
+				local team = teams[rng:NextInteger(1, 2)]
+				log("frame", frame, "JOIN TEAM", client.UserId, team.Name:Get())
+				team:AddTarget(player)
+			end
+		end
+		-- per player keyed streams: writes, destroys and remakes
+		if rng:NextNumber() < 0.5 then
+			local client = rt.Clients[rng:NextInteger(1, #rt.Clients)]
+			local mine = rt.DataStream.Mine[client.Player]
+			local roll = rng:NextNumber()
+			if not mine then
+				log("frame", frame, "REMAKE Mine", client.UserId)
+				rt.DataStream:MakeStream("Mine", { Coins = 100, Bag = {} }, { Key = client.Player, Targets = { client.Player } })
+			elseif roll < 0.05 then
+				log("frame", frame, "DESTROY Mine", client.UserId)
+				mine:Destroy()
+			elseif roll < 0.5 then
+				mine.Coins += 1
+			elseif roll < 0.7 and #mine.Bag:Get() > 0 then
+				mine.Bag:Remove(1)
+			else
+				mine.Bag:Insert(randomTree(rng, 1, parts))
+			end
+		end
 		if rng:NextNumber() < 0.1 then
 			local joined = rt.AddClient()
 			log("frame", frame, "JOIN", joined.UserId)
@@ -713,14 +1189,14 @@ local function fuzz(seed, options)
 		local invokesFirst = rng:NextNumber() < 0.5
 		log("frame", frame, "flush; invokesFirst", invokesFirst)
 		rt.Frame(invokesFirst)
-		verify(rt, { { Name = "Fuzz" } }, "seed " .. seed .. " frame " .. frame)
+		verify(rt, specs, "seed " .. seed .. " frame " .. frame)
 	end
 	rt.Settle()
-	verify(rt, { { Name = "Fuzz" } }, "seed " .. seed .. " final")
+	verify(rt, specs, "seed " .. seed .. " final")
 	return #rt.Clients
 end
 
-test("fuzz: random writes, array ops, Instance keys, joins and leaves", function()
+test("fuzz: random writes, array ops, Instance keys, target changes, keyed streams, joins and leaves", function()
 	for seed = 1, FUZZ_SEEDS do
 		fuzz(seed)
 	end
