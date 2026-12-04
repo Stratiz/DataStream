@@ -607,13 +607,20 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			local env = {
 				script = module,
 				game = game,
+				workspace = world.Workspace,
 				require = world.Require,
 				task = WrappedTask,
 				typeof = fakeTypeof,
 				warn = world.Warn,
-				print = function(...) end,
+				print = function(...)
+					if options.Print then options.Print(label, ...) end
+				end,
 				Instance = { new = world.NewInstance },
 			}
+			-- options.Globals: extra globals, e.g. stand-ins for Vector3 in a dry run.
+			for name, value in options.Globals or {} do
+				env[name] = value
+			end
 			local chunk = luau.load(state.Source, { debugName = state.DebugName, environment = env })
 			local value = chunk()
 			world.ModuleCache[module] = { Value = value }
