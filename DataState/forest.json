@@ -5,8 +5,9 @@
   },
   "description": "Immutable state trees with path handles and change signals",
   "license": "MIT",
-  "name": "datastate",
+  "name": "DataState",
   "platform": "roblox",
   "root": "src/init.luau",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "visibility": "public"
 }

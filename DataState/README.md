@@ -3,7 +3,7 @@
 Immutable state trees for Roblox with path handles and change signals. No networking: it's the state engine behind [DataStream](https://forest.dev/p/roblox/stratiz/datastream), and works on its own for local state.
 
 ```
-forest install stratiz/datastate
+forest install stratiz/DataState
 ```
 
 ```lua

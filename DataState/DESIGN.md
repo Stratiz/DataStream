@@ -33,7 +33,7 @@ dispatch, proxy objects). DataState replaces both.
 
 ```
 DataState/
-  forest.json          name "datastate", root "src/init.luau", depends on stratiz/Signal
+  forest.json          name "DataState" (public), root "src/init.luau", depends on stratiz/Signal
   README.md            user docs (required to publish)
   LICENSE              MIT, same as DataStream (required to publish)
   DESIGN.md            this file
