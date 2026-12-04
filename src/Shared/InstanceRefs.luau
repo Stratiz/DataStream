@@ -62,7 +62,7 @@ if IsServer then
         end
 
         -- Either unstamped, or a Clone() carrying the attribute copied from its
-        -- source instance — both need an id of their own.
+        -- source instance. Both need an id of their own.
         NextIdNumber += 1
         local newId = EncodeId(NextIdNumber)
         instance:SetAttribute(ID_ATTRIBUTE, newId)
@@ -75,7 +75,7 @@ if IsServer then
 
     -- Clone() copies attributes and tags, so a clone of a stamped instance that
     -- gets parented into the world carries a duplicate id. Strip the stamp from
-    -- any tagged instance the registry doesn't recognize — the removal
+    -- any tagged instance the registry doesn't recognize. The removal
     -- replicates, so clients never see the duplicate at all. (Clients also keep
     -- a first-registration-wins guard for client-side clones, which the server
     -- can't intercept.)
@@ -100,7 +100,7 @@ else
     local function registerInstance(instance : Instance)
         -- The server sanitizer strips the stamp from unrecognized clones; when
         -- that removal replicates, the attribute-changed wait below re-enters
-        -- here — bail instead of re-arming a wait that can never resolve.
+        -- here; bail instead of re-arming a wait that can never resolve.
         if not CollectionService:HasTag(instance, TAG) then
             return
         end
@@ -150,7 +150,7 @@ else
     end
 
     -- Registers a persistent listener for an id. Fires immediately if the instance
-    -- is already resolved, and again every time it (re)appears — instances that
+    -- is already resolved, and again every time it (re)appears: instances that
     -- stream out and back in arrive as new client-side objects with the same id.
     -- Returns a cancel function.
     function InstanceRefs:OnResolved(id : string, callback : (Instance) -> ()) : () -> ()

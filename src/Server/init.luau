@@ -133,16 +133,22 @@ function DataStream:MakeStream(nameOrDefinition : any, initial : { [any] : any }
             name, if keyed then "keyed" else "unkeyed"), 2)
     end
 
+    local targets = table.clone(checked.Targets or {})
+    if checked.Default then
+        local players = Players:GetPlayers()
+        table.move(players, 1, #players, #targets + 1, targets)
+        Stream:CheckTargetable(name, checked.Key)
+    end
+    for _, player in targets do
+        Stream:CheckTargetable(name, checked.Key, player)
+    end
+
     local stream = Stream.new(name, checked.Key, initial)
     Registry:Add(stream)
-
     if checked.Default then
         Defaults[stream] = true
-        for _, player in Players:GetPlayers() do
-            stream:AddTarget(player)
-        end
     end
-    for _, player in checked.Targets or {} do
+    for _, player in targets do
         stream:AddTarget(player)
     end
 

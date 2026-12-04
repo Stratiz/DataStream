@@ -117,6 +117,16 @@ function Registry:All() : { any }
     return list
 end
 
+-- Errors if the player holds a stream with this name and key.
+function Registry:CheckFree(player : Player, name : string, key : any)
+    local names = Held[player]
+    local slots = names and names[name]
+    if slots and slots[Slot(key)] then
+        error(string.format("%s already holds a stream named %s; remove them from it first",
+            player.Name, Describe(name, key)), 0)
+    end
+end
+
 -- Errors if the player already holds another stream with this name and key.
 function Registry:Claim(player : Player, stream)
     local name, slot = stream:GetName(), Slot(stream:GetKey())
@@ -130,10 +140,8 @@ function Registry:Claim(player : Player, stream)
         slots = {}
         names[name] = slots
     end
-    local current = slots[slot]
-    if current and current ~= stream then
-        error(string.format("%s already holds a stream named %s; remove them from it first",
-            player.Name, Describe(name, stream:GetKey())), 0)
+    if slots[slot] ~= stream then
+        self:CheckFree(player, name, stream:GetKey())
     end
     slots[slot] = stream
 end

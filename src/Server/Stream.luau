@@ -36,13 +36,24 @@ local function IsPlayer(value : any) : boolean
 end
 
 -- Instances that never replicate to clients can't be stream keys clients see.
-local function CanReplicate(instance : Instance) : boolean
-    return instance:IsDescendantOf(game)
-        and not instance:IsDescendantOf(ServerStorage)
-        and not instance:IsDescendantOf(ServerScriptService)
+-- Unparented keys are allowed: they're often parented right after.
+local function IsServerOnly(instance : Instance) : boolean
+    return instance:IsDescendantOf(ServerStorage) or instance:IsDescendantOf(ServerScriptService)
 end
 
 --= API Functions =--
+
+-- Errors unless the player (any player, when nil) can receive a stream with
+-- this name and key. Runs before anything changes, so a failed call leaves no trace.
+function Stream:CheckTargetable(name : string, key : any, player : Player?)
+    if typeof(key) == "Instance" and IsServerOnly(key) then
+        error(string.format("can't target %s: stream %s is keyed by %s, which never replicates to clients",
+            if player then player.Name else "players", name, key:GetFullName()), 0)
+    end
+    if player then
+        Registry:CheckFree(player, name, key)
+    end
+end
 
 function Stream.new(name : string, key : any, initial : { [any] : any })
     NextEpoch += 1
@@ -148,11 +159,7 @@ function Stream:AddTarget(player : Player)
     if self._targets[player] then
         return
     end
-    local key = self._key
-    if typeof(key) == "Instance" and not CanReplicate(key) then
-        error(string.format("can't target %s: stream %s is keyed by %s, which never replicates to clients",
-            player.Name, self._name, key:GetFullName()), 0)
-    end
+    Stream:CheckTargetable(self._name, self._key, player)
 
     Registry:Claim(player, self)
     self._targets[player] = true
