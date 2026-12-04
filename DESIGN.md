@@ -163,7 +163,7 @@ What changes:
   only that stream's queue.
 - **Sending.** Each flush encodes one batch per stream and fires it to each target
   that has fetched. When the targets are every player, one `FireAllClients`.
-- **Applying.** The client applies each batch inside one DataState batch (0.3.0), so
+- **Applying.** The client applies each batch inside one DataState batch (0.2.0), so
   listeners fire once per batch and see all of it.
 - **Target changes** are held until the frame's flush and sent ahead of that frame's
   batches: a snapshot for an added target (data, repairs, sequence, path ids, key,
