@@ -40,7 +40,7 @@ DataState/
   src/
     init.luau          public entry: DataState.new, exported types
     State.luau         one state: frozen root, copy-on-write writes, array ops, the write hook
-    Node.luau          path handles (tables sharing one metatable, per-handle data in a weak table)
+    Node.luau          path handles (one small table each: parent and key under private keys)
     Controller.luau    the controller: privileged writes for ReadOnly states
     Listeners.luau     listener tree and change dispatch
     Tree.luau          freeze / deep-copy / get-at-path / set-at-path helpers
