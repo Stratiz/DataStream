@@ -739,6 +739,30 @@ test("RootMethods", function()
     end, "can't replace the built-in method 'Get'")
 end)
 
+test("OnDestroy runs once, after listeners are disconnected", function()
+    local calls = 0
+    local connection
+    local ui, controller = DataState.new({ A = 1 }, {
+        OnDestroy = function()
+            calls += 1
+            check(not connection.Connected, "listeners should be disconnected before OnDestroy")
+        end,
+    })
+    connection = ui.A:Changed(function() end)
+    ui:Destroy()
+    ui:Destroy()
+    controller:Destroy()
+    check(calls == 1, "OnDestroy should run once, ran " .. calls)
+
+    local _, other = DataState.new({}, {
+        OnDestroy = function()
+            calls += 1
+        end,
+    })
+    other:Destroy()
+    check(calls == 2, "controller:Destroy should run OnDestroy")
+end)
+
 test("options are validated", function()
     expectError(function()
         DataState.new({}, { Readonly = true })
@@ -746,6 +770,9 @@ test("options are validated", function()
     expectError(function()
         DataState.new({}, { Name = 5 })
     end, "option 'Name' must be a string")
+    expectError(function()
+        DataState.new({}, { OnDestroy = 5 })
+    end, "option 'OnDestroy' must be a function")
     expectError(function()
         DataState.new(5)
     end, "expects a table")

@@ -184,6 +184,7 @@ local state, controller = DataState.new(initial, {
 | `Name` | Shown in `tostring()` and error messages. |
 | `ReadOnly` | Game code reads and listens; only the controller writes. |
 | `OnWrite(change)` | Called after every change is applied and **before** any listener runs. |
+| `OnDestroy()` | Called once when the state is destroyed, after its listeners are disconnected. |
 | `RootMethods` | Extra methods on the root handle, resolved on call like the built-in ones. Can't reuse a built-in method's name. |
 
 `change` is `{ Path: {any}, Value: any, Op: "Set" | "Insert" | "Remove", Position: number?, NewLength: number? }`:
@@ -212,8 +213,8 @@ server has the clamped one.
 ## 5. How DataStream 3.0 will use it
 
 - **Server stream:** `OnWrite` feeds the replication queue; `RootMethods` adds
-  `AddTarget`, `RemoveTarget`, `GetTargets`, `Destroy`. No-op writes are never
-  replicated.
+  `AddTarget`, `RemoveTarget`, `GetTargets`; `OnDestroy` unsubscribes targets and
+  unregisters the stream. No-op writes are never replicated.
 - **Client stream:** `ReadOnly = true`. The network layer applies batches and
   snapshots through the controller. Transport repairs, Instance-ref resolution,
   sequencing and path ids stay in DataStream.

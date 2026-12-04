@@ -28,6 +28,7 @@ export type Options = {
     Name : string?,
     ReadOnly : boolean?,
     OnWrite : ((change : Change) -> ())?,
+    OnDestroy : (() -> ())?,
     RootMethods : { [string] : (...any) -> ...any }?,
 }
 

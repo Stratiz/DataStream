@@ -32,6 +32,7 @@ export type State = typeof(setmetatable(
         Name : string?,
         ReadOnly : boolean,
         OnWrite : ((Change) -> ())?,
+        OnDestroy : (() -> ())?,
         RootMethods : { [string] : (...any) -> ...any },
         Listeners : Listeners.Listeners,
         Destroyed : boolean,
@@ -82,13 +83,15 @@ function State.new(
     name : string?,
     readOnly : boolean,
     onWrite : ((Change) -> ())?,
-    rootMethods : { [string] : (...any) -> ...any }
+    rootMethods : { [string] : (...any) -> ...any },
+    onDestroy : (() -> ())?
 ) : State
     return setmetatable({
         Root = root,
         Name = name,
         ReadOnly = readOnly,
         OnWrite = onWrite,
+        OnDestroy = onDestroy,
         RootMethods = rootMethods,
         Listeners = Listeners.new(),
         Destroyed = false,
@@ -228,6 +231,9 @@ function State:Destroy()
     end
     self.Destroyed = true
     self.Listeners:Destroy()
+    if self.OnDestroy then
+        self.OnDestroy()
+    end
 end
 
 --= Return Module =--

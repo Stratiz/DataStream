@@ -45,6 +45,7 @@ Listener methods return a connection with `Disconnect()`.
 | `Name` | Shown in errors and `tostring` |
 | `ReadOnly` | Handles can't write, only the controller can |
 | `OnWrite(change)` | Called after each change, before listeners. `change` has `Path`, `Value`, `Op` (`"Set"`, `"Insert"`, `"Remove"`), `Position`, `NewLength` |
+| `OnDestroy()` | Called once when the state is destroyed, after its listeners are disconnected |
 | `RootMethods` | Extra methods on the root handle |
 
 ## Behavior

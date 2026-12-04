@@ -40,6 +40,7 @@ local OPTION_TYPES = {
     Name = "string",
     ReadOnly = "boolean",
     OnWrite = "function",
+    OnDestroy = "function",
     RootMethods = "table",
 }
 
@@ -87,7 +88,7 @@ local function new(initial : {}, options : Options?) : (State<any>, Controller)
     local checked = CheckOptions(options)
 
     local root = Node:Ingest(initial)
-    local state = State.new(root, checked.Name, checked.ReadOnly == true, checked.OnWrite, checked.RootMethods or {})
+    local state = State.new(root, checked.Name, checked.ReadOnly == true, checked.OnWrite, checked.RootMethods or {}, checked.OnDestroy)
 
     return Node.new(state) :: any, Controller.new(state) :: any
 end

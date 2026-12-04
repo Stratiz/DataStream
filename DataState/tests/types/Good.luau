@@ -107,6 +107,7 @@ local _hooked = DataState.new({}, {
     OnWrite = function(change : DataState.Change)
         local _op : "Set" | "Insert" | "Remove" = change.Op
     end,
+    OnDestroy = function() end,
     RootMethods = {
         Ping = function(_self) end,
     },
