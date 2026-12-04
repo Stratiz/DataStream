@@ -1,6 +1,6 @@
 # DataStream 3.0: design
 
-Status: draft for review. Nothing here is built yet.
+Status: approved, built on `feat/datastream-v3`; phase 5 docs in progress.
 
 DataStream 3.0 replicates DataState states from the server to clients. Player
 and global streams are replaced by streams that target any set of players and
@@ -239,7 +239,7 @@ Dependencies: `stratiz/DataState` added; Signal and Cleaner stay.
 
 ## 6. Phases
 
-1. DataState 0.2.0 with `OnDestroy` (built, awaiting push and publish).
+1. DataState 0.2.0 with `OnDestroy` (built, awaiting merge and publish).
 2. Server: Stream, Registry, Queue, Transport, GetData.
 3. Client: Mirror, Apply, Repairs, keyed lookup.
 4. Types and type tests.
