@@ -1,24 +1,39 @@
 {
   "file_version": 2,
   "packages": {
-    "stratiz/Signal": [
-      {
-        "version": "1.0.0",
-        "integrity": "7ea62961f1d94c7960955296086158fa061d3fb14e75032397eeef004e33bfbb",
-        "public": true,
-        "root": "init.lua",
-        "location": "~",
-        "dependencies": {}
-      }
-    ],
     "stratiz/Cleaner": [
       {
-        "version": "1.0.0",
-        "integrity": "a709f190f4ead365c2a06a916d199b1d4ca0e79295470e88607cdbc5a09fc088",
+        "dependencies": {},
+        "integrity": "703940d5dbeecb51606d632a77849a10bfddf072f060cd69b8c4ba551272b93a",
+        "location": "~",
         "public": true,
         "root": "init.lua",
+        "version": "1.1.0"
+      }
+    ],
+    "stratiz/DataState": [
+      {
+        "dependencies": {
+          "stratiz/Signal": {
+            "alias": "Signal",
+            "version": "1.1.1"
+          }
+        },
+        "integrity": "61c72332cfb6cbd0860ca619c1267d21736af35e1788de7ee39d6879638ad377",
         "location": "~",
-        "dependencies": {}
+        "public": true,
+        "root": "src/init.luau",
+        "version": "0.1.0"
+      }
+    ],
+    "stratiz/Signal": [
+      {
+        "dependencies": {},
+        "integrity": "73b0e11275f60547042a508caf7b08c61c27f25096a54119d6a272177b508e37",
+        "location": "~",
+        "public": true,
+        "root": "init.lua",
+        "version": "1.1.1"
       }
     ]
   }

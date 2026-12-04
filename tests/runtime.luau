@@ -369,6 +369,11 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		if options.Patch then
 			source = options.Patch(path, source)
 		end
+		-- Types-only modules (DataState's Types.luau) use type functions, which
+		-- Lune 0.8.9's Luau can't parse. They return {} at runtime anyway.
+		if string.find(source, "\ntype function ", 1, true) then
+			return "return {}"
+		end
 		return source
 	end
 
@@ -494,13 +499,21 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		rt.SetParent(packages, replicatedStorage)
 		local dataStream = buildTree(world, packageTemplate)
 		rt.SetParent(dataStream, packages)
-		local nested = newInstance("Folder", "Packages", world)
-		rt.SetParent(nested, dataStream)
-		for name, source in { Signal = SIGNAL_SOURCE, Cleaner = CLEANER_SOURCE } do
-			local module, state = newInstance("ModuleScript", name, world)
-			state.Source = source
-			state.DebugName = "stub:" .. name
-			rt.SetParent(module, nested)
+		-- Installed packages (forest install) come with the source tree. Without
+		-- them, stand-ins for Signal and Cleaner.
+		local hasInstalled = false
+		for _, child in packageTemplate.Children do
+			hasInstalled = hasInstalled or child.Name == "Packages"
+		end
+		if not hasInstalled then
+			local nested = newInstance("Folder", "Packages", world)
+			rt.SetParent(nested, dataStream)
+			for name, source in { Signal = SIGNAL_SOURCE, Cleaner = CLEANER_SOURCE } do
+				local module, state = newInstance("ModuleScript", name, world)
+				state.Source = source
+				state.DebugName = "stub:" .. name
+				rt.SetParent(module, nested)
+			end
 		end
 		world.Package = dataStream
 

@@ -10,3 +10,4 @@ sourcemap.json
 # DataState dependencies (forest install) and local link state
 /DataState/src/Packages
 /DataState/.forest
+.forest/
