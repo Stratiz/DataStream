@@ -17,9 +17,9 @@
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 
-local DIR = if fs.isFile("tests/types/Good.luau")
-    then "tests/types"
-    elseif fs.isFile("DataState/tests/types/Good.luau") then "DataState/tests/types"
+-- DataState's folder first: from the repository root, tests/types is DataStream's.
+local DIR = if fs.isFile("DataState/tests/types/Good.luau") then "DataState/tests/types"
+    elseif fs.isFile("tests/types/Repro.luau") then "tests/types"
     else nil
 assert(DIR, "run from the repository root or from DataState/")
 
