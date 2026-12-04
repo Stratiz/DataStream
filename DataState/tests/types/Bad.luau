@@ -6,30 +6,30 @@
 local DataState = require("./DataState")
 
 type UI = {
-	MenuOpen: boolean,
-	Tab: "Shop" | "Settings",
-	Coins: number,
-	Inventory: { { Id: number } },
-	Scores: { [string]: number },
-	Nested: { Value: number },
+    MenuOpen : boolean,
+    Tab : "Shop" | "Settings",
+    Coins : number,
+    Inventory : { { Id : number } },
+    Scores : { [string] : number },
+    Nested : { Value : number },
 }
-local initial: UI = { MenuOpen = false, Tab = "Shop", Coins = 0, Inventory = {}, Scores = {}, Nested = { Value = 1 } }
-local ui: DataState.State<UI> = DataState.new(initial)
+local initial : UI = { MenuOpen = false, Tab = "Shop", Coins = 0, Inventory = {}, Scores = {}, Nested = { Value = 1 } }
+local ui : DataState.State<UI> = DataState.new(initial)
 
 ui.MenuOpen = "yes" -- BAD: wrong value type
 ui.Tab = "Shopp" -- BAD: not one of the literals
 ui.Missing = 1 -- BAD: unknown field
-local _s: string = ui.Coins:Get() -- BAD: Get returns number
+local _s : string = ui.Coins:Get() -- BAD: Get returns number
 ui.Inventory:Insert({ Id = "x" }) -- BAD: wrong element type
 ui.MenuOpen += 1 -- BAD: arithmetic on a boolean
 ui.Scores["a"] += "x" -- BAD: arithmetic with a string
-ui.Coins:Changed(function(_new: string) end) -- BAD: wrong callback type
+ui.Coins:Changed(function(_new : string) end) -- BAD: wrong callback type
 ui.MenuOpen:Insert(true) -- BAD: Insert on a non-array
 ui.Scores["a"]:Set("x") -- BAD: wrong entry type
 ui.Nested:Destroy() -- BAD: Destroy is only on the root
 DataState.new(5) -- BAD: initial must be a table
 
-local mirror: DataState.ReadOnlyState<UI> = DataState.new(initial, { ReadOnly = true })
+local mirror : DataState.ReadOnlyState<UI> = DataState.new(initial, { ReadOnly = true })
 mirror.Coins = 5 -- BAD: read-only write
 mirror.Coins:Set(5) -- BAD: no Set on read-only
 mirror.Coins += 1 -- BAD: no arithmetic on read-only

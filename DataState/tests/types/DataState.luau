@@ -14,5 +14,5 @@ export type Change = Types.Change
 export type Options = Types.Options
 
 return {
-	new = (nil :: any) :: Types.New,
+    new = (nil :: any) :: Types.New,
 }
