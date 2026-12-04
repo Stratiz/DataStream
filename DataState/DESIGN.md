@@ -103,17 +103,17 @@ The state is its root handle. Indexing a handle gives the handle for that path
 | `node:Changed(fn(new, old)) -> Connection` | Fires when this value changes. |
 | `node:ChildAdded(fn(key, value)) -> Connection` | Fires when a key appears in this table. |
 | `node:ChildRemoved(fn(key, oldValue)) -> Connection` | Fires when a key disappears from this table. |
-| `node:Observe(fn(value, old) -> cleanup?) -> Connection` | Calls now and on every change. A returned function runs before the next call and on disconnect. (0.3.0) |
-| `node:Each(fn(key, value) -> cleanup?) -> Connection` | Calls per key now and per key added later; the returned function runs when the key goes or on disconnect. Arrays go by index. (0.3.0) |
+| `node:Observe(fn(value, old) -> cleanup?) -> Connection` | Calls now and on every change. A returned function runs before the next call and on disconnect. |
+| `node:Each(fn(key, value) -> cleanup?) -> Connection` | Calls per key now and per key added later; the returned function runs when the key goes or on disconnect. Arrays go by index. |
 
 ### Root only
 
 | Call | Does |
 |---|---|
-| `state:Batch(fn)` | Writes inside `fn` apply together. (0.3.0, see below) |
+| `state:Batch(fn)` | Writes inside `fn` apply together (see below). |
 | `state:Destroy()` | Disconnects every listener. Any later use of the state or its handles errors. |
 
-### Batches (0.3.0)
+### Batches
 
 - Each table is copied once per batch, however many writes touch it; the batch
   writes its own copies in place and freezes them at the end. 4000 writes into a
@@ -361,5 +361,5 @@ it passes, then DataStream depends on it. `forest link ./DataState` is only need
 if DataState needs changes while DataStream 3.0 is being built.
 
 Starts at `0.1.0`. `^0.1.0` only allows `0.1.x`, so each 0.x minor release means
-bumping DataStream's dependency. 0.2.0 added `OnDestroy`; 0.3.0 adds `Batch`,
-`Observe` and `Each`.
+bumping DataStream's dependency. 0.2.0 adds `OnDestroy`, `Batch`, `Observe` and
+`Each`.
