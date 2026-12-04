@@ -1,0 +1,104 @@
+# DataState
+
+Immutable state trees for Roblox with path handles and change signals. No networking: it's the state engine behind [DataStream](https://forest.dev/p/roblox/stratiz/datastream), and works on its own for local state.
+
+```
+forest install stratiz/DataState
+```
+
+```lua
+local DataState = require(Packages.DataState)
+
+local ui = DataState.new({ MenuOpen = false, Tab = "Shop", Coins = 0, Toasts = {} })
+
+ui.MenuOpen = true
+ui.Coins += 10
+ui.Toasts:Insert({ Text = "Welcome!" })
+
+ui.Coins:Changed(function(new, old)
+    print(old, "->", new)
+end)
+
+print(ui.Tab:Get()) --> Shop
+```
+
+## API
+
+`DataState.new(initial, options?)` copies `initial` and returns the root handle and a [controller](#read-only-states). Indexing a handle gives the handle for that path.
+
+| Handle | |
+|---|---|
+| `node:Get()` | Current value, frozen |
+| `node:Set(value)` / `node.Key = value` | Replace the value. Tables are copied |
+| `node.N += 1` | Also `-=`, `*=`, `/=` |
+| `node:Insert(value)` / `node:Insert(position, value)` | Array insert |
+| `node:Remove(position?)` | Array remove, last by default. Returns the element |
+| `node:Changed(fn(new, old))` | Value changed |
+| `node:ChildAdded(fn(key, value))` | Key added to the table |
+| `node:ChildRemoved(fn(key, oldValue))` | Key removed from the table |
+| `state:Destroy()` | Root only. Disconnects everything, later use errors |
+
+Listener methods return a connection with `Disconnect()`.
+
+| Option | |
+|---|---|
+| `Name` | Shown in errors and `tostring` |
+| `ReadOnly` | Handles can't write, only the controller can |
+| `OnWrite(change)` | Called after each change, before listeners. `change` has `Path`, `Value`, `Op` (`"Set"`, `"Insert"`, `"Remove"`), `Position`, `NewLength` |
+| `RootMethods` | Extra methods on the root handle |
+
+## Behavior
+
+- Everything you read is frozen, and never changes after you read it. Clone it if you need a mutable copy.
+- Writing the value something already has does nothing, like Roblox properties.
+- A write fires `Changed` on every listened value it changed, root first.
+- Child events are for dictionaries. `Insert` and `Remove` only fire `Changed` on the array.
+- You can listen to a key before it exists.
+- Writing under a missing parent errors: `ui.Missing.Value = 1`.
+- `Insert` and `Remove` need arrays without holes, like `table.insert`.
+- Method names aren't reserved. `node.Get` is a data key until you call it.
+- Call methods with `:`. Store values, not handles: `ui.A = ui.B:Get()`.
+
+## Read-only states
+
+```lua
+local state, controller = DataState.new({ Phase = "Lobby" }, { ReadOnly = true })
+
+state.Phase:Changed(print)
+state.Phase = "Playing" -- error: read-only
+
+controller:Set({ "Phase" }, "Playing")
+```
+
+The controller has `Get(path)`, `Set(path, value)`, `Insert(path, position?, value)`, `Remove(path, position?)` and `Destroy()`. Paths are arrays of keys. Tables passed to it are frozen in place instead of copied.
+
+## Types
+
+Annotate the result to get typed handles. Without one, a state is `any`.
+
+```lua
+type UI = { MenuOpen : boolean, Tab : "Shop" | "Settings", Coins : number }
+
+local initial : UI = { MenuOpen = false, Tab = "Shop", Coins = 0 }
+local ui : DataState.State<UI> = DataState.new(initial)
+
+ui.MenuOpen = "yes" -- type error
+ui.Coins += 1       -- ok
+```
+
+Needs the new type solver. Also exported: `ReadOnlyState<T>`, `Node<T>`, `ReadOnlyNode<T>`, `Connection`, `Controller`, `Change`, `Options`.
+
+Luau limits:
+- Map and array entries are written with `:Set()` in typed code (`ui.Scores[name]:Set(10)`). `=` works at runtime but can't be typed yet.
+- Arithmetic is for updating. Read first to compute: `ui.Coins:Get() + 1`.
+
+## Development
+
+Run `forest install` in DataState/ first, then from the repository root:
+
+```
+lune run DataState/tests/run.luau
+lune run DataState/tests/types/check.luau
+```
+
+Unit tests plus a fuzzer that checks state and events against a plain table model. Type tests need `luau-analyze` on PATH or in `LUAU_ANALYZE`.
