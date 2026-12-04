@@ -29,7 +29,7 @@ local NO_KEY = newproxy(false)
 
 -- Players who have fetched (called GetData). Nothing is sent to anyone else.
 local Enabled = {}
--- [stream] = { Seq, PathIds, Pending }
+-- [stream] = { Seq, PathIds, Pending, Index }
 local Replication = {}
 -- Streams with pending writes, in order of their first write this frame.
 local Dirty = {}
@@ -41,6 +41,12 @@ local FlushScheduled = false
 
 --= Internal Functions =--
 
+-- Pending writes indexed by path: a node per path fragment, holding the
+-- entries written at that exact path and the sequence of its latest array op.
+local function NewIndexNode()
+    return { Children = nil, Entries = nil, LastOp = 0 }
+end
+
 local function StateOf(stream)
     local state = Replication[stream]
     if not state then
@@ -48,22 +54,43 @@ local function StateOf(stream)
             Seq = 0,
             PathIds = PathIds.new(),
             Pending = {},
+            Index = NewIndexNode(),
         }
         Replication[stream] = state
     end
     return state
 end
 
-local function IsPathPrefixOf(prefix : { any }, path : { any }) : boolean
-    if #prefix > #path then
-        return false
-    end
-    for index, fragment in prefix do
-        if path[index] ~= fragment then
-            return false
+-- Marks entries at or under node with a sequence after barrier as superseded.
+-- Returns whether the node is left empty, so its parent can drop it.
+local function Supersede(node, barrier : number) : boolean
+    local entries = node.Entries
+    if entries then
+        -- Entries are in sequence order, so the superseded ones are a suffix.
+        for index = #entries, 1, -1 do
+            local entry = entries[index]
+            if entry.Seq <= barrier then
+                break
+            end
+            entry.Superseded = true
+            entries[index] = nil
+        end
+        if #entries == 0 then
+            node.Entries = nil
         end
     end
-    return true
+    local children = node.Children
+    if children then
+        for key, child in children do
+            if Supersede(child, barrier) then
+                children[key] = nil
+            end
+        end
+        if next(children) == nil then
+            node.Children = nil
+        end
+    end
+    return node.Entries == nil and node.Children == nil
 end
 
 -- Packs one stream's entries into a batch (layout in Wire). Path ids are
@@ -75,6 +102,9 @@ local function EncodeBatch(epoch : number, pathIds, entries) : (buffer, { any }?
     Wire:WriteVarint(writer, epoch)
 
     for _, entry in entries do
+        if entry.Superseded then
+            continue
+        end
         local path, value, op = entry.Path, entry.Value, entry.Op
         local isRoot = #path == 0
         local flags
@@ -221,6 +251,7 @@ local function SendBatches()
         end
         local entries = state.Pending
         state.Pending = {}
+        state.Index = NewIndexNode()
         if #entries == 0 then
             continue
         end
@@ -300,27 +331,50 @@ function Queue:Write(stream, change)
     end
 
     local state = StateOf(stream)
-    local pending, path = state.Pending, change.Path
-    if not op then
-        for index = #pending, 1, -1 do
-            local entry = pending[index]
-            if entry.Op and #entry.Path < #path and IsPathPrefixOf(entry.Path, path) then
-                -- An array op above this path shifts positions; nothing before it is superseded.
-                break
-            elseif IsPathPrefixOf(path, entry.Path) then
-                table.remove(pending, index)
-            end
+    local path = change.Path
+
+    -- Find the path's node; an array op above it shifts positions, so nothing
+    -- queued before the latest one is superseded.
+    local node = state.Index
+    local barrier = 0
+    for _, fragment in path do
+        if node.LastOp > barrier then
+            barrier = node.LastOp
         end
+        local children = node.Children
+        if not children then
+            children = {}
+            node.Children = children
+        end
+        local child = children[fragment]
+        if not child then
+            child = NewIndexNode()
+            children[fragment] = child
+        end
+        node = child
+    end
+    if not op then
+        Supersede(node, barrier)
     end
 
     -- Assigned at write time, so a snapshot taken now accounts for everything queued.
     state.Seq += 1
-    table.insert(pending, {
+    local entry = {
         Path = path,
         Value = change.Value,
         Op = op,
         Seq = state.Seq,
-    })
+        Superseded = false,
+    }
+    table.insert(state.Pending, entry)
+    if node.Entries then
+        table.insert(node.Entries, entry)
+    else
+        node.Entries = { entry }
+    end
+    if op then
+        node.LastOp = state.Seq
+    end
 
     if not DirtySet[stream] then
         DirtySet[stream] = true

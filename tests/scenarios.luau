@@ -164,7 +164,7 @@ local DEBUG_PATCH = if OPTIONS.debug then require("./debug_patch") else nil
 -- Re-introduce one known bug, to prove the suite catches it.
 local MUTATIONS = {
 	nocoalescefix = { "Server/Queue.luau",
-		"if entry.Op and #entry.Path < #path and IsPathPrefixOf(entry.Path, path) then",
+		"if node.LastOp > barrier then",
 		"if false then" },
 	staledefs = { "Client/Apply.luau",
 		"if pathMode == Wire.PATH_DEFINE then",
