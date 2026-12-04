@@ -642,6 +642,8 @@ function DataMeta:MakeDataStreamObject(name : string, schema : {[any] : any}, ow
     -- Create remote event for replication
     DataStreamRemotes:Get("Event", name)
 
+    -- Call before firing listeners. Signal runs them inside the write, so a
+    -- listener's own writes must queue after it.
     local function ReplicateData(pathTable : { string }, value : any, op : {any}?)
         self:TriggerReplicate(owner, name, pathTable, value, op)
     end
@@ -732,9 +734,9 @@ function DataMeta:MakeDataStreamObject(name : string, schema : {[any] : any}, ow
             local frozenValue = DataStreamUtils.DeepCopyAndFreeze(Value)
             local OldValue = SetValueFromPath(NextMetaTable.PathTable, frozenValue)
 
+            ReplicateData(NextMetaTable.PathTable, frozenValue)
             internalChangedTrigger(NextMetaTable, OldValue, frozenValue, false)
 
-            ReplicateData(NextMetaTable.PathTable, frozenValue)
             return MakeCatcherObject(NextMetaTable)
         end,
         -- Support for +=, -=, *=, /=
@@ -792,9 +794,8 @@ function DataMeta:MakeDataStreamObject(name : string, schema : {[any] : any}, ow
                 local frozenValue = DataStreamUtils.DeepCopyAndFreeze(value)
                 local OldValue = SetValueFromPath(truePathTable, frozenValue)
 
-                internalChangedTrigger(CatcherMeta, OldValue, frozenValue, true)
-
                 ReplicateData(truePathTable, frozenValue)
+                internalChangedTrigger(CatcherMeta, OldValue, frozenValue, true)
             elseif CatcherMeta.LastIndex == "Insert" or CatcherMeta.LastIndex == "Remove" then
                 local currentTable = if #truePathTable == 0 then rawData else GetValueFromPathTable(rawData, truePathTable)
                 if type(currentTable) ~= "table" then
@@ -830,8 +831,8 @@ function DataMeta:MakeDataStreamObject(name : string, schema : {[any] : any}, ow
                 table.freeze(newTable)
 
                 local OldTable = SetValueFromPath(truePathTable, newTable)
-                internalChangedTrigger(CatcherMeta, OldTable, newTable, true)
                 ReplicateData(truePathTable, elementForTransport, opForTransport)
+                internalChangedTrigger(CatcherMeta, OldTable, newTable, true)
             elseif CatcherMeta.LastIndex == "Changed" then
                 local callback = table.pack(...)[1]
 

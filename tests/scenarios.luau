@@ -474,6 +474,97 @@ test("global root write frees ids for dropped keys", function()
 	check(liveCount(client, "Config") == 1, "B.Y's id should be freed, live = " .. liveCount(client, "Config"))
 end)
 
+-- Server listeners run inside the write that fired them. Their own writes
+-- must still reach clients after it.
+
+test("server Changed listener that clamps the value it heard", function()
+	local rt = newRuntime()
+	rt.DataStream:MakeGlobalStream("Shop", { Coins = 0 })
+	rt.AddClient()
+	rt.Settle()
+
+	local shop = rt.DataStream.Shop
+	shop.Coins:Changed(function(new)
+		if new > 100 then
+			shop.Coins = 100
+		end
+	end)
+
+	shop.Coins = 150
+	rt.Settle()
+	check(shop.Coins:Read() == 100, "listener should clamp Coins to 100 after a set")
+	verify(rt, { { Name = "Shop" } }, "after set:")
+
+	shop.Coins:Write(200)
+	rt.Settle()
+	check(shop.Coins:Read() == 100, "listener should clamp Coins to 100 after :Write")
+	verify(rt, { { Name = "Shop" } }, "after :Write:")
+end)
+
+test("server ChildAdded/ChildRemoved listeners that write back", function()
+	local rt = newRuntime()
+	rt.DataStream:MakeGlobalStream("Lobby", { Rooms = {}, Channels = { General = { Topic = "hi" } } })
+	rt.AddClient()
+	rt.Settle()
+
+	local lobby = rt.DataStream.Lobby
+	-- new rooms always start closed, whatever they were created with
+	lobby.Rooms:ChildAdded(function(key)
+		lobby.Rooms[key].Open = false
+	end)
+	-- General can't be removed
+	lobby.Channels:ChildRemoved(function(key, old)
+		if key == "General" then
+			lobby.Channels.General = old
+		end
+	end)
+
+	lobby.Rooms.Arena = { Open = true }
+	rt.Settle()
+	check(lobby.Rooms.Arena.Open:Read() == false, "ChildAdded listener should close the new room")
+	verify(rt, { { Name = "Lobby" } }, "after add:")
+
+	lobby.Channels.General = nil
+	rt.Settle()
+	check(lobby.Channels.General.Topic:Read() == "hi", "ChildRemoved listener should restore General")
+	verify(rt, { { Name = "Lobby" } }, "after remove:")
+end)
+
+test("server Changed listeners that Insert/Remove during an array op", function()
+	local rt = newRuntime()
+	rt.DataStream:MakeGlobalStream("Feed", { Log = { "a", "b" }, Recent = { 1, 2, 3 } })
+	rt.AddClient()
+	rt.Settle()
+
+	local feed = rt.DataStream.Feed
+	-- each append also puts a marker at the front; the guard stops the
+	-- marker's own Insert from adding another
+	local inserting = false
+	feed.Log:Changed(function(new, old)
+		if inserting or #new <= #old then return end
+		inserting = true
+		feed.Log:Insert(1, "marker")
+		inserting = false
+	end)
+	-- Recent keeps the 3 newest entries
+	feed.Recent:Changed(function(new)
+		if #new > 3 then
+			feed.Recent:Remove(1)
+		end
+	end)
+
+	feed.Log:Insert("c")
+	rt.Settle()
+	check(Runtime.DeepEqual(feed.Log:Read(), { "marker", "a", "b", "c" }), "Log should be marker, a, b, c")
+	verify(rt, { { Name = "Feed" } }, "after Insert:")
+
+	feed.Recent:Insert(4)
+	feed.Recent:Insert(5)
+	rt.Settle()
+	check(Runtime.DeepEqual(feed.Recent:Read(), { 3, 4, 5 }), "Recent should be trimmed to 3, 4, 5")
+	verify(rt, { { Name = "Feed" } }, "after trim:")
+end)
+
 ------------------------------------------------------------------ fuzz
 
 local KEYS = { "a", "b", "c", 1, 2, 3, 101, 102 }
