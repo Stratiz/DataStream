@@ -86,6 +86,13 @@ local treeInitial : Tree = { Name = "root", Children = {} }
 local tree : DataState.State<Tree> = DataState.new(treeInitial)
 local _leaf : string = tree.Children[1].Children[2].Name:Get()
 
+-- tables whose fields differ only by name keep their own handles
+type Profile = { Stats : { Level : number }, Inventory : { { Id : number } }, Deep : { A : { X : number }, B : { Y : number } } }
+local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {}, Deep = { A = { X = 1 }, B = { Y = 2 } } })
+local _level : number = profile.Stats.Level:Get()
+local _id : number = profile.Inventory[1].Id:Get()
+local _y : number = profile.Deep.B.Y:Get()
+
 -- untyped stays any
 local loose = DataState.new({ Toasts = {}, Board = {} })
 loose.Toasts:Insert({ Text = "hi" })

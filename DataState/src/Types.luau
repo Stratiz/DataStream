@@ -46,12 +46,49 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
     local readOnly = readOnlyFlag:is("singleton") and readOnlyFlag:value() == true
     local isRoot = rootFlag:is("singleton") and rootFlag:value() == true
 
+    -- Type == ignores property names ({ A : number } == { B : number }), so
+    -- cache entries also match on this name aware outline, a few levels deep.
+    local function outline(t : type, depth : number) : string
+        if depth == 0 then
+            return "~"
+        end
+        if t:is("singleton") then
+            return "=" .. tostring(t:value())
+        end
+        if t:is("union") or t:is("intersection") then
+            local parts = {}
+            for _, component in t:components() do
+                table.insert(parts, outline(component, depth - 1))
+            end
+            table.sort(parts)
+            return t.tag .. "(" .. table.concat(parts, "|") .. ")"
+        end
+        if t:is("table") then
+            local parts = {}
+            for key, prop in t:properties() do
+                local fieldType = prop.read or prop.write
+                table.insert(parts, tostring(key:value()) .. ":" .. (if fieldType then outline(fieldType, depth - 1) else "?"))
+            end
+            table.sort(parts)
+            local indexer = t:indexer()
+            if indexer then
+                table.insert(parts, "[" .. outline(indexer.index, depth - 1) .. "]" .. outline(indexer.readresult, depth - 1))
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return t.tag
+    end
+
     -- Handles already built, so self-referencing data types terminate.
-    local built : { { from : type, to : type } } = {}
+    local built : { { from : type, outline : string, to : type } } = {}
     local function lookup(t : type) : type?
+        local shape = nil
         for _, entry in built do
             if entry.from == t then
-                return entry.to
+                shape = shape or outline(t, 4)
+                if entry.outline == shape then
+                    return entry.to
+                end
             end
         end
         return nil
@@ -103,7 +140,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
 
         local node = types.newtable()
         if not root then
-            table.insert(built, { from = v, to = node })
+            table.insert(built, { from = v, outline = outline(v, 4), to = node })
         end
 
         local changedArg = if isEntry then types.optional(v) else v
