@@ -37,4 +37,8 @@ mirror.Inventory:Insert({ Id = 1 }) -- BAD: no Insert on read-only
 
 ui.Scores["a"] = 3 -- LIMIT: write entries with ui.Scores["a"]:Set(3)
 
+type Profile = { Stats : { Level : number }, Inventory : { { Id : number } } }
+local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {} })
+local _id = profile.Stats.Id -- BAD: Stats has Level, not Inventory's Id
+
 return nil
