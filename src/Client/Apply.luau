@@ -33,9 +33,9 @@ end
 
 -- Unpacks a batch without touching any state, so a malformed one can't leave
 -- half its updates applied.
-local function DecodeBatch(header : buffer, items : { any })
+local function DecodeBatch(header : buffer, start : number, items : { any })
     local entries = {}
-    local cursor = 0
+    local cursor = start
     local itemIndex = 0
     local sequence = 0
 
@@ -171,11 +171,12 @@ end
 
 --= API Functions =--
 
--- Per entry: define, update, then frees, so an entry can use an id it frees.
--- Updates a snapshot already contains are skipped (array ops would double
--- apply), but their defines and frees still run.
-function Apply:Batch(mirror, header : buffer, items : { any }?) : boolean
-    local decoded, entries = pcall(DecodeBatch, header, items or {})
+-- Entries start at start (after the epoch). Per entry: define, update, then
+-- frees, so an entry can use an id it frees. Updates a snapshot already
+-- contains are skipped (array ops would double apply), but their defines and
+-- frees still run.
+function Apply:Batch(mirror, header : buffer, start : number, items : { any }?) : boolean
+    local decoded, entries = pcall(DecodeBatch, header, start, items or {})
     if not decoded then
         warn("Malformed update batch |", entries)
         return false

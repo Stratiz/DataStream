@@ -68,10 +68,11 @@ end
 
 -- Packs one stream's entries into a batch (layout in Wire). Path ids are
 -- assigned and freed at send time: coalescing can drop an entry with its define.
-local function EncodeBatch(pathIds, entries) : (buffer, { any }?)
+local function EncodeBatch(epoch : number, pathIds, entries) : (buffer, { any }?)
     local writer = Wire.NewWriter()
     local items = {}
     local previousSeq = 0
+    Wire:WriteVarint(writer, epoch)
 
     for _, entry in entries do
         local path, value, op = entry.Path, entry.Value, entry.Op
@@ -229,13 +230,13 @@ local function SendBatches()
             continue
         end
 
-        local header, items = EncodeBatch(state.PathIds, entries)
+        local header, items = EncodeBatch(stream:GetEpoch(), state.PathIds, entries)
         local remote = stream:GetRemote()
         if everyone then
-            remote:FireAllClients(stream:GetEpoch(), header, items)
+            remote:FireAllClients(header, items)
         else
             for _, player in receivers do
-                remote:FireClient(player, stream:GetEpoch(), header, items)
+                remote:FireClient(player, header, items)
             end
         end
     end

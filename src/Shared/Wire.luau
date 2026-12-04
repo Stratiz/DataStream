@@ -6,7 +6,8 @@
         Wire format for replication batches. The server sends one remote call per
         stream per flush: (header : buffer, items : {any}?).
 
-        header is a packed run of entries, each:
+        header starts with the stream's epoch (varint), then a packed run of
+        entries, each:
             varint  sequence delta from the previous entry (the first is from 0)
             u8      flags (see below)
             varint  path id                  PATH_BY_ID / PATH_DEFINE

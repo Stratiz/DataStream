@@ -19,6 +19,7 @@ local DataStreamClient = {}
 
 local Signal = require(script.Parent:WaitForChild("Packages"):WaitForChild("Signal"))
 local Remotes = require(script.Parent:WaitForChild("Shared"):WaitForChild("Remotes"))
+local Wire = require(script.Parent:WaitForChild("Shared"):WaitForChild("Wire"))
 local InstanceRefs = require(script.Parent:WaitForChild("Shared"):WaitForChild("InstanceRefs"))
 local Mirror = require(script:WaitForChild("Mirror"))
 local Apply = require(script:WaitForChild("Apply"))
@@ -167,7 +168,8 @@ local function Resync(mirror)
     end
 end
 
-local function Handle(first : any, ...)
+-- A control table, or a batch: (header, items), the header led by the epoch.
+local function Handle(first : any, items : { any }?)
     if type(first) == "table" then
         if first.Kind == "S" then
             Subscribe(first)
@@ -177,8 +179,9 @@ local function Handle(first : any, ...)
         return
     end
 
-    local mirror = ByEpoch[first]
-    if mirror and not Apply:Batch(mirror, ...) then
+    local epoch, cursor = Wire:ReadVarint(first, 0)
+    local mirror = ByEpoch[epoch]
+    if mirror and not Apply:Batch(mirror, first, cursor, items) then
         Resync(mirror)
     end
 end
