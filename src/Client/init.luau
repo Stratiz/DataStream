@@ -23,6 +23,7 @@ local Wire = require(script.Parent:WaitForChild("Shared"):WaitForChild("Wire"))
 local InstanceRefs = require(script.Parent:WaitForChild("Shared"):WaitForChild("InstanceRefs"))
 local Mirror = require(script:WaitForChild("Mirror"))
 local Apply = require(script:WaitForChild("Apply"))
+local Snapshot = require(script:WaitForChild("Snapshot"))
 
 --= Constants =--
 
@@ -60,6 +61,16 @@ local function NameOf(nameOrDefinition : any) : string
         return nameOrDefinition
     end
     error("expected a stream name or definition, got " .. typeof(nameOrDefinition), 3)
+end
+
+-- Decodes a snapshot from the server; nil, with a warning, if it's malformed.
+local function Decode(name : string, packed : any)
+    local ok, result = pcall(Snapshot.Decode, Snapshot, name, packed)
+    if not ok then
+        warn("Malformed snapshot for " .. name .. " |", result)
+        return nil
+    end
+    return result
 end
 
 -- The mirror for a snapshot's name and encoded key ({ refId, instance } for Instances).
@@ -156,26 +167,32 @@ end
 local function Resync(mirror)
     warn("Data may be out of sync, re-syncing with server...")
     local epoch = mirror.Epoch
-    local snapshot = GetDataFunction:InvokeServer(epoch)
+    local packed = GetDataFunction:InvokeServer(epoch)
     if mirror.Epoch ~= epoch then
         -- Switched or removed while waiting; newer messages already handled it.
         return
     end
-    if snapshot then
-        mirror:Mount(snapshot)
+    if packed then
+        local snapshot = Decode(mirror.Name, packed)
+        if snapshot then
+            mirror:Mount(snapshot)
+        end
     else
         Unsubscribe(epoch)
     end
 end
 
--- A control table, or a batch: (header, items), the header led by the epoch.
-local function Handle(first : any, items : { any }?)
+-- On a stream's remote: a snapshot table, an epoch number to unsubscribe, or a
+-- batch (header, items) with the header led by the epoch.
+local function Handle(name : string, first : any, items : { any }?)
     if type(first) == "table" then
-        if first.Kind == "S" then
-            Subscribe(first)
-        elseif first.Kind == "U" then
-            Unsubscribe(first.Epoch)
+        local snapshot = Decode(name, first)
+        if snapshot then
+            Subscribe(snapshot)
         end
+        return
+    elseif type(first) == "number" then
+        Unsubscribe(first)
         return
     end
 
@@ -241,18 +258,24 @@ end
 --= Initializers =--
 
 do
-    Remotes:OnDataUpdateEventAdded(function(_, event : RemoteEvent)
+    Remotes:OnDataUpdateEventAdded(function(name : string, event : RemoteEvent)
         event.OnClientEvent:Connect(function(...)
             if not DidFetch then
-                table.insert(Cached, table.pack(...))
+                table.insert(Cached, table.pack(name, ...))
             else
-                Handle(...)
+                Handle(name, ...)
             end
         end)
     end)
 
-    for _, snapshot in GetDataFunction:InvokeServer() or {} do
-        Subscribe(snapshot)
+    -- { [name] = { snapshot, ... } }
+    for name, group in GetDataFunction:InvokeServer() or {} do
+        for _, packed in group do
+            local snapshot = Decode(name, packed)
+            if snapshot then
+                Subscribe(snapshot)
+            end
+        end
     end
     DidFetch = true
 

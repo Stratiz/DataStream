@@ -19,6 +19,10 @@
 local PathIds = { }
 PathIds.__index = PathIds
 
+--= Dependencies =--
+
+local Wire = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Wire"))
+
 --= Constants =--
 
 -- Safety rail, not a working limit: frees keep the live count near the number
@@ -227,25 +231,31 @@ function PathIds:Reset()
 end
 
 -- Flat {id, path, id, path, ...} list of every live id, for GetData snapshots.
-function PathIds:Snapshot() : {any}
-    local flat : {any} = {}
+function PathIds:HasIds() : boolean
+    return self.Root.Children ~= nil
+end
 
-    local function walk(node : Node, pathTable : {any})
-        if node.Id then
-            table.insert(flat, node.Id)
-            table.insert(flat, table.clone(pathTable))
+-- Writes the id tree for a snapshot (layout in Wire): per node in pre-order,
+-- varint id (0 for none) and varint child count; child keys go to keys.
+function PathIds:WriteTree(writer, keys : {any})
+    local function write(node : Node)
+        local children = node.Children
+        local count = 0
+        if children then
+            for _ in children do
+                count += 1
+            end
         end
-        if node.Children then
-            for key, child in node.Children do
-                table.insert(pathTable, key)
-                walk(child, pathTable)
-                table.remove(pathTable)
+        Wire:WriteVarint(writer, node.Id or 0)
+        Wire:WriteVarint(writer, count)
+        if children then
+            for key, child in children do
+                table.insert(keys, key)
+                write(child)
             end
         end
     end
-
-    walk(self.Root, {})
-    return flat
+    write(self.Root)
 end
 
 --= Return Module =--

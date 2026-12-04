@@ -234,7 +234,7 @@ local function SendTargetChanges()
             if slot.After then
                 slot.After:GetRemote():FireClient(player, Queue:Snapshot(slot.After))
             elseif slot.Before then
-                slot.Before:GetRemote():FireClient(player, { Kind = "U", Epoch = slot.Before:GetEpoch() })
+                slot.Before:GetRemote():FireClient(player, slot.Before:GetEpoch())
             end
         end
     end
@@ -392,19 +392,46 @@ function Queue:Unsubscribe(player : Player, stream)
 end
 
 -- Everything a client needs to start mirroring a stream.
-function Queue:Snapshot(stream) : { [string] : any }
+-- { header, data, repairs?, key?, pathKeys? } (layout in Wire), without the
+-- name: the receiver knows it from the remote or the GetData reply.
+function Queue:Snapshot(stream) : { any }
     local state = StateOf(stream)
     local repairs, data = Transport:PrepareValue(stream:GetHandle():Get())
-    return {
-        Kind = "S",
-        Name = stream:GetName(),
-        Key = Transport:EncodeKey(stream:GetKey()),
-        Epoch = stream:GetEpoch(),
-        Data = data,
-        Repairs = repairs,
-        Seq = state.Seq,
-        Paths = state.PathIds:Snapshot(),
-    }
+    local key = stream:GetKey()
+    local hasPaths = state.PathIds:HasIds()
+
+    local flags = 0
+    if #repairs > 0 then
+        flags += Wire.SNAPSHOT_HAS_REPAIRS
+    end
+    if key ~= nil then
+        flags += Wire.SNAPSHOT_HAS_KEY
+    end
+    if hasPaths then
+        flags += Wire.SNAPSHOT_HAS_PATHS
+    end
+
+    local writer = Wire.NewWriter()
+    Wire:WriteVarint(writer, stream:GetEpoch())
+    Wire:WriteVarint(writer, state.Seq)
+    Wire:WriteU8(writer, flags)
+    local pathKeys = nil
+    if hasPaths then
+        pathKeys = {}
+        state.PathIds:WriteTree(writer, pathKeys)
+    end
+
+    local packed = { Wire:Finish(writer), data }
+    if #repairs > 0 then
+        table.insert(packed, repairs)
+    end
+    if key ~= nil then
+        table.insert(packed, Transport:EncodeKey(key))
+    end
+    if pathKeys then
+        table.insert(packed, pathKeys)
+    end
+    return packed
 end
 
 -- Drops a destroyed stream's replication state.

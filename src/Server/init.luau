@@ -201,11 +201,18 @@ do
     GetDataFunction.OnServerInvoke = function(player : Player, epoch : any)
         Queue:Enable(player)
         if epoch == nil then
-            local snapshots = {}
+            -- { [name] = { snapshot, ... } }, so each name is sent once.
+            local reply = {}
             for _, stream in Registry:HeldBy(player) do
-                table.insert(snapshots, Queue:Snapshot(stream))
+                local name = stream:GetName()
+                local group = reply[name]
+                if not group then
+                    group = {}
+                    reply[name] = group
+                end
+                table.insert(group, Queue:Snapshot(stream))
             end
-            return snapshots
+            return reply
         end
 
         -- A re-sync of one stream, only if the player still receives it.

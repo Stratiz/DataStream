@@ -71,42 +71,72 @@ local function attachTap(client)
 		tap.Live[epoch] = tap.Live[epoch] or {}
 		return tap.Live[epoch]
 	end
-	local function slotOf(snapshot)
-		local key = snapshot.Key
-		return snapshot.Name .. "|" .. (if type(key) == "table" then "ref:" .. tostring(key[1]) else tostring(key))
+	-- Its own reading of a snapshot (layout in Shared/Wire): epoch, key and ids.
+	local function decodeSnapshot(packed)
+		local header = packed[1]
+		local epoch, cursor = Wire:ReadVarint(header, 0)
+		local flags
+		_, cursor = Wire:ReadVarint(header, cursor)
+		flags, cursor = Wire:ReadU8(header, cursor)
+		local itemIndex = 3
+		if bit32.btest(flags, Wire.SNAPSHOT_HAS_REPAIRS) then itemIndex += 1 end
+		local key = nil
+		if bit32.btest(flags, Wire.SNAPSHOT_HAS_KEY) then
+			key = packed[itemIndex]
+			itemIndex += 1
+		end
+		local ids = {}
+		if bit32.btest(flags, Wire.SNAPSHOT_HAS_PATHS) then
+			local function node()
+				local id, count
+				id, cursor = Wire:ReadVarint(header, cursor)
+				count, cursor = Wire:ReadVarint(header, cursor)
+				if id > 0 then table.insert(ids, id) end
+				for _ = 1, count do node() end
+			end
+			node()
+		end
+		return epoch, key, ids
 	end
-	local function subscribe(snapshot)
-		local slot = slotOf(snapshot)
+	local function subscribe(name, packed)
+		local epoch, key, ids = decodeSnapshot(packed)
+		local slot = name .. "|" .. (if type(key) == "table" then "ref:" .. tostring(key[1]) else tostring(key))
 		local previous = tap.Slots[slot]
-		if previous and previous ~= snapshot.Epoch then
+		if previous and previous ~= epoch then
 			tap.Live[previous] = nil
 			tap.Names[previous] = nil
 		end
-		tap.Slots[slot] = snapshot.Epoch
-		tap.Names[snapshot.Epoch] = snapshot.Name
-		local live = liveFor(snapshot.Epoch)
-		for index = 1, #(snapshot.Paths or {}), 2 do
-			live[snapshot.Paths[index]] = true
+		tap.Slots[slot] = epoch
+		tap.Names[epoch] = name
+		local live = liveFor(epoch)
+		for _, id in ids do
+			live[id] = true
 		end
 	end
 	client.Tap = function(message)
 		if message.Kind == "result" then
 			local value = message.Values[1]
 			if type(value) ~= "table" then return end
-			for _, snapshot in (if message.Request[1] ~= nil then { value } else value) do
-				subscribe(snapshot)
+			local requested = message.Request[1]
+			if requested ~= nil then
+				subscribe(tap.Names[requested] or "?", value)
+			else
+				for name, group in value do
+					for _, packed in group do
+						subscribe(name, packed)
+					end
+				end
 			end
 			return
 		end
 		local first = message.Args[1]
 		if type(first) == "table" then
-			if first.Kind == "S" then
-				subscribe(first)
-			elseif first.Kind == "U" then
-				tap.Unsubscribes += 1
-				tap.Live[first.Epoch] = nil
-				tap.Names[first.Epoch] = nil
-			end
+			subscribe(message.Remote:GetAttribute("StreamTarget"), first)
+			return
+		elseif type(first) == "number" then
+			tap.Unsubscribes += 1
+			tap.Live[first] = nil
+			tap.Names[first] = nil
 			return
 		end
 		local header = first
@@ -177,10 +207,13 @@ local MUTATIONS = {
 		"elseif sawInstance then" },
 	noswitch = { "Server/Queue.luau",
 		"            slot.After = if event.Kind == \"S\" then stream else nil",
-		"            if event.Kind == \"U\" and slot.Before == stream and slot.After == nil then slot.Before:GetRemote():FireClient(player, { Kind = \"U\", Epoch = stream:GetEpoch() }) end\n            slot.After = if event.Kind == \"S\" then stream else nil" },
+		"            if event.Kind == \"U\" and slot.Before == stream and slot.After == nil then slot.Before:GetRemote():FireClient(player, stream:GetEpoch()) end\n            slot.After = if event.Kind == \"S\" then stream else nil" },
 	noepochcheck = { "Client/init.luau",
 		"if mirror.Epoch ~= epoch then",
 		"if false then" },
+	nosnapshotpaths = { "Server/Queue.luau",
+		"local hasPaths = state.PathIds:HasIds()",
+		"local hasPaths = false" },
 	nobatchapply = { "Client/Apply.luau",
 		"mirror.Controller:Batch(function()",
 		";(function(fn) fn() end)(function()" },
@@ -939,11 +972,10 @@ test("GetData only serves streams the player receives", function()
 	local epoch = epochOf(a, "Secret")
 	check(epoch ~= nil, "a should hold Secret")
 
-	check(getData(a.Player, epoch).Data.Code == 42, "a can re-sync Secret")
+	check(getData(a.Player, epoch)[2].Code == 42, "a can re-sync Secret")
 	check(getData(b.Player, epoch) == nil, "b must not get Secret by its epoch")
-	for _, snapshot in getData(b.Player) do
-		check(snapshot.Name ~= "Secret", "b's initial fetch must not include Secret")
-	end
+	local initial = getData(b.Player)
+	check(initial.Secret == nil and initial.Open ~= nil, "b's initial fetch must have Open and not Secret")
 	check(getData(b.Player, "junk") == nil and getData(b.Player, {}) == nil and getData(b.Player, 1e9) == nil,
 		"bad epochs get nothing")
 end)

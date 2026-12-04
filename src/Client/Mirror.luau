@@ -40,18 +40,16 @@ function Mirror:IsMounted() : boolean
     return self.Epoch ~= nil
 end
 
--- flatPaths is { id, path, id, path, ... }. Merged: ids are never reused.
-function Mirror:MergePaths(flatPaths : { any }?)
-    if not flatPaths then
-        return
-    end
-    for index = 1, #flatPaths, 2 do
-        self.Paths[flatPaths[index]] = table.freeze(flatPaths[index + 1])
+-- paths is { [id] = frozen path }. Merged: ids are never reused.
+function Mirror:MergePaths(paths : { [number] : { any } })
+    for id, path in paths do
+        self.Paths[id] = path
     end
 end
 
--- A snapshot: the first one, a re-sync, or a switch from another stream with
--- this name. A switch replaces the data in one write, so listeners fire once.
+-- A decoded snapshot (Client/Snapshot): the first one, a re-sync, or a switch
+-- from another stream with this name. A switch replaces the data in one write,
+-- so listeners fire once.
 function Mirror:Mount(snapshot)
     Repairs:BeginUpdate()
     if self.Epoch == snapshot.Epoch then

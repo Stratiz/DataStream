@@ -177,6 +177,12 @@ What changes:
   the same skip by sequence logic as `GetData`, so queued writes apply once. A
   removal and an addition for the same name and key in one frame go out as just the
   snapshot (a switch).
+- **Snapshots** are compact (layout in `Shared/Wire.luau`): an array with a varint
+  header (epoch, sequence, flags, the path id tree in pre-order) and the data, with
+  no field names. The name comes from the remote, or keys the `GetData` reply, and
+  each path key is sent once per tree node. An unsubscribe is the bare epoch. On
+  the compare workload a join went from about 1,238 to 887 bytes; 200 small keyed
+  streams from about 26.6 KB to 11.1 KB.
 - **GetData** returns only the streams the asking player is targeted by. In 2.x it
   returns any global stream by name, which would leak targeted streams.
 - **Writes** reach the queue through DataState's `OnWrite`, which runs before

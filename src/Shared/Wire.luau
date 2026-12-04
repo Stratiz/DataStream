@@ -25,6 +25,18 @@
         Path ids are per stream and never reused, so clients can safely replay
         defines and frees from updates a snapshot already contains.
 
+        A snapshot (join, re-sync, or a stream a player was added to) is an
+        array { header : buffer, data, repairs?, key?, pathKeys? }. The header:
+            varint  epoch
+            varint  sequence
+            u8      snapshot flags: which optional items follow, in that order
+            then, with SNAPSHOT_HAS_PATHS, the path id tree in pre-order, from
+            the root: per node varint id (0 for none) and varint child count,
+            each child's key taken from pathKeys in the same order.
+        The stream's name comes from its remote, or keys the GetData reply
+        ({ [name] = { snapshot, ... } }). A bare epoch number on a stream's
+        remote unsubscribes.
+
 --]]
 
 --= Root =--
@@ -50,6 +62,11 @@ Wire.OP_REMOVE = 32
 -- Applied after the entry's update, in this order
 Wire.HAS_FREES = 64
 Wire.CLEAR_PATHS = 128
+
+-- Snapshot flags
+Wire.SNAPSHOT_HAS_REPAIRS = 1
+Wire.SNAPSHOT_HAS_KEY = 2
+Wire.SNAPSHOT_HAS_PATHS = 4
 
 local INITIAL_WRITER_SIZE = 64
 local MAX_VARINT = 2 ^ 53
