@@ -1,6 +1,7 @@
 # DataStream 3.0: design
 
-Status: approved, built on `feat/datastream-v3`; phase 5 docs in progress.
+Status: approved and built on `feat/datastream-v3`. Passed the Studio test (`tests/studio`) on
+Studio 0.747: 24 of 24 checks in Play Solo, 30 of 30 with two players.
 
 DataStream 3.0 replicates DataState states from the server to clients. Player
 and global streams are replaced by streams that target any set of players and

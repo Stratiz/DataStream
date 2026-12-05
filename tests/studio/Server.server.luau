@@ -305,6 +305,8 @@ local function RunSolo(player : Player)
     near.Parent = workspace
     local health = DataStream:MakeKeyedStream("Health", near, { Value = 100 }, { Default = true })
     health.Value -= 10
+    -- Expect sends the key in a remote, and a part that hasn't streamed in yet arrives there as nil.
+    Poll(player, "HasPart", { Arg = "NearPart" }, "true", 10)
     Expect(player, "a stream keyed by a replicated part", "Health", near, health:Get())
     near:Destroy()
     task.wait(1)

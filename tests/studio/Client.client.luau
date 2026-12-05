@@ -227,7 +227,13 @@ do
         task.spawn(function()
             local ok, detail
             if kind == "Expect" then
-                ok, detail = Expect(request)
+                -- A check that throws answers at once instead of timing out on the server.
+                local ran, result, message = pcall(Expect, request)
+                if ran then
+                    ok, detail = result, message
+                else
+                    ok, detail = false, "the check threw: " .. tostring(result)
+                end
             else
                 local probe = Probes[request.Probe]
                 if probe then
