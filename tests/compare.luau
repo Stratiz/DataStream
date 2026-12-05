@@ -1,11 +1,11 @@
 --!nocheck
 --[[
-    Runs one fixed workload (10 players, per-frame player-stream and
+    Runs one fixed workload (10 players, per-frame player keyed stream and
     UserId-keyed leaderboard writes, inventory inserts, join/leave churn) and
     prints what one long-lived client received. Point it at two copies of the
-    package to compare them, e.g. a checkout of main:
+    package (3.x API) to compare them:
         lune run tests/compare.luau                     (src)
-        lune run tests/compare.luau src=../main/src
+        lune run tests/compare.luau src=../other/src
     Remote call counts are exact; byte counts are rough estimates (see
     runtime.luau), useful only for comparing versions.
 ]]
@@ -19,15 +19,14 @@ end
 local FRAMES = 300
 
 local rt = Runtime.new(SRC)
-rt.DataStream:MakeGlobalStream("Leaderboard", {})
-rt.DataStream:AddPlayerStreamTemplate("PlayerData", {
-	Coins = 0,
-	Stats = { Level = 1, XP = 0 },
-	Inventory = {},
-})
-
-local leaderboard = rt.DataStream.Leaderboard
-local playerData = rt.DataStream.PlayerData
+local leaderboard = rt.DataStream:MakeStream("Leaderboard", {}, { Default = true })
+rt.Server.Players.PlayerAdded:Connect(function(player)
+	rt.DataStream:MakeKeyedStream("PlayerData", player, {
+		Coins = 0,
+		Stats = { Level = 1, XP = 0 },
+		Inventory = {},
+	}, { Targets = { player } })
+end)
 
 local function join()
 	local client = rt.AddClient()
@@ -37,6 +36,7 @@ end
 
 local active = {}
 for _ = 1, 10 do table.insert(active, join()) end
+local playerData = rt.DataStream.PlayerData
 local observer = active[1]
 rt.Settle()
 for _, client in rt.Clients do
@@ -46,14 +46,14 @@ end
 for frame = 1, FRAMES do
 	for _, client in active do
 		local data = playerData[client.Player]
-		data.Coins = data.Coins + 1
-		data.Stats.XP = data.Stats.XP + 3
+		data.Coins += 1
+		data.Stats.XP += 3
 		leaderboard[tostring(client.UserId)].Score = frame
 		if frame % 10 == 0 then
 			data.Inventory:Insert({ Id = frame, Durability = 100 })
 		end
-		if frame % 5 == 0 and #data.Inventory:Read() > 0 then
-			data.Inventory[1].Durability = data.Inventory[1].Durability - 1
+		if frame % 5 == 0 and #data.Inventory:Get() > 0 then
+			data.Inventory[1].Durability -= 1
 		end
 	end
 	if frame % 60 == 0 then

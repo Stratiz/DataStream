@@ -1,274 +1,169 @@
 # DataStream
 
-DataStream is a intuitive ReplicaService alternative. All schemas are replicated in real time (no loops!) between the client and server with no need to call obnoxious methods.
+Real-time server to client state for Roblox. A stream is a [DataState](DataState/README.md) state the server writes and chosen players receive: no remotes to wire up, no loops. Instances work as values and as keys, even under StreamingEnabled.
 
-DataStreams can be used for anything from PlayerData to NPC data replication. You can even put Instances in your data as values or even as table keys! If an instance hasn't replicated to a client yet (StreamingEnabled), DataStream tracks it and links it up automatically once it arrives, even if it streams out and back in.
-
-Recommended for use with projects that use external editors such as VSCode
-
-## Immutability
-
-No more deep copies! Everything you get out of a stream is frozen (`table.freeze`), so reading data is basically free. If you try to modify a table you read, it'll error instead of silently desyncing your data from the server. If you want to modify it, just clone it:
-
-```lua
-local stats = DataStream.GameData.Stats:Read()
-stats.TotalDeaths += 1 -- ERROR: attempt to modify a readonly table
-
-local mutable = table.clone(stats) -- clone it if you need your own copy
 ```
-
-As a bonus, since writes swap tables out instead of modifying them, anything you `:Read()` is a snapshot that will never change out from under you, even after later writes to the same path.
-
-## Table of Contents
-- [DataStream](#datastream)
-  - [Immutability](#immutability)
-  - [Table of Contents](#table-of-contents)
-  - [Schemas](#schemas)
-    - [Global:](#global)
-    - [Player:](#player)
-    - [Registering schemas](#registering-schemas)
-  - [Methods `DataStreamObject`](#methods-datastreamobject)
-    - [**:Read()**](#read)
-    - [**:Write()**](#write)
-    - [**:Changed((newValue : any, oldValue : any) -\> ())**](#changednewvalue--any-oldvalue--any---)
-    - [**:ChildAdded((indexOfChild : any) -\> ())**](#childaddedindexofchild--any---)
-    - [**:ChildRemoved((indexOfChild : any) -\> ())**](#childremovedindexofchild--any---)
-    - [**:Insert(value : any)**](#insertvalue--any)
-    - [**:Remove(value : any)**](#removevalue--any)
-  - [Examples](#examples)
-    - [1. Increase playtime each second for a player:](#1-increase-playtime-each-second-for-a-player)
-    - [2. Adding and removing players to an array](#2-adding-and-removing-players-to-an-array)
-  - [Installation](#installation)
-
-
-## Schemas
-
-A schema is a template data set DataStream starts with. In DataStream, there are two types of schemas:
-
-1. Global Schemas
-   
-   Global schemas are a single data set that is initialized immediately that is shared in real-time between all players and the server.
-   
-2. Player Schemas 
-   
-    Player schemas are a data set that is unique to each individual player, and are initialized as each player joins.
-
-For our examples, we will be using the following schemas
-
-### Global:
-```lua
-return { --Schemas/Global/GameData.lua
-    CurrentGameTime = 0,
-    GlobalPlaytime = 0,
-    PlayerInGame = {},
-    CurrentGameMessage = "Intermission",
-    Stats = {
-        TotalDeaths = 0,
-        CoinsCollected = 0,
-        ObjectsCollected = {}
-    }
-}
+forest install stratiz/datastream
 ```
-
-### Player:
-```lua
-return { --Schemas/Player/Stored.lua
-    Currency = {
-        Coins = 0,
-        Gems = 0
-    },
-    PlaytimeSeconds = 0
-}
-```
-
-### Registering schemas
-
-No special folders needed — just require DataStream from a server script and add the stream itself via the methods:
 
 ```lua
 -- Server
-local DataStream = require(ReplicatedStorage.DataStream).Server
+local DataStream = require(Packages.DataStream).Server
 
-DataStream:MakeGlobalStream("GameData", require(script.Schemas.GameData))
-DataStream:AddPlayerStreamTemplate("Stored", require(script.Schemas.Stored))
-```
+local gameData = DataStream:MakeStream("GameData", { Round = 1, Phase = "Lobby" }, { Default = true })
+gameData.Round += 1
 
-The only rule: register your streams as soon as your script runs, with no yields before the registration calls (no `task.wait`, no `WaitForChild`, etc).
-
-If another script might index a stream before the registering script has run, use `WaitForSchema` — it yields until the stream exists, just like `WaitForChild` (including the warning if it's taking suspiciously long):
-
-```lua
-local gameData = DataStream:WaitForSchema("GameData")
-gameData.CurrentGameMessage = "Hello!"
-```
-
-Plain indexing (`DataStream.GameData`) doesn't wait: on the server it errors if the schema isn't registered, and on the client it returns `nil` until the schema's data has arrived. This is a Luau limitation — index operations run inside metamethods, which aren't allowed to yield.
-
-Registering a stream late (after players are already in game) is also fine: DataStream will push the stream's data to connected clients when it's registered, and any `WaitForSchema` calls waiting on it will resolve.
-
-
-## Methods `DataStreamObject`
-**All methods are the same on the server and client.**
-
-### **:Read()**
-Reads the current value that the StreamObject references.
-
-```lua
-local value = DataStream.SchemaName.ValueName:Read()
-
-print("The current value of ValueName is", value)
-```
-
-### **:Write()**
-**SERVER ONLY** Writes the current value that the StreamObject references.
-
-```lua
--- There are many ways to perform a write operation:
-DataStream.SchemaName.ValueName:Write(10)
-DataStream.SchemaName.ValueName = 10
-
--- Math operators
-DataStream.SchemaName.ValueName *= 10
-DataStream.SchemaName.ValueName /= 10
-DataStream.SchemaName.ValueName += 10
-DataStream.SchemaName.ValueName -= 10
-```
-
-### **:Changed((newValue : any, oldValue : any) -> ())**
-Fires a callback function when the referenced value is changed. The callback also receives the value from before the change — both are frozen snapshots, so they stay stable even as more writes happen.
-
-```lua
-DataStream.SchemaName.ValueName:Changed(function(newValue, oldValue)
-    print("Value changed from", oldValue, "to", newValue)
+Players.PlayerAdded:Connect(function(player)
+    local data = DataStream:MakeKeyedStream("PlayerData", player, { Coins = 0, Inventory = {} }, { Targets = { player } })
+    data.Coins += 10
+    data.Inventory:Insert("Sword")
 end)
-
-DataStream.SchemaName.ValueName = 10
 ```
 
-### **:ChildAdded((indexOfChild : any) -> ())**
-Fires a callback function when the referenced dictionary has a new member.
-
 ```lua
-DataStream.SchemaName.ValueName = {}
-DataStream.SchemaName.ValueName:ChildAdded(function(newIndex)
-    print("New value is equal to", DataStream.SchemaName.ValueName[newIndex]:Read())
-end)
-
-DataStream.SchemaName.ValueName.NewValue = "Hello world!"
-```
-
-### **:ChildRemoved((indexOfChild : any) -> ())**
-Fires a callback function when the referenced dictionary loses a member.
-
-```lua
-DataStream.SchemaName.ValueName = {
-    NewValue = "Hello World!"
-}
-DataStream.SchemaName.ValueName:ChildRemoved(function(newIndex)
-    print("New value is equal to", DataStream.SchemaName.ValueName[newIndex]:Read())
-end)
-
-DataStream.SchemaName.ValueName.NewValue = nil
-```
-
-### **:Insert(value : any)**
-**:Insert(position : number, value : any)**
-
-Inserts the provided value to the target position of the array. If target position is not provided, it will append at the end of the array.
-
-```lua
-DataStream.SchemaName.NewArray = {}
-
-DataStream.SchemaName.NewArray:Insert("Hello,")
-DataStream.SchemaName.NewArray:Insert("world!")
-
-print(table.concat(DataStream.SchemaName.NewArray:Read(), " ")) --> "Hello, world!"
-```
-
-### **:Remove(value : any)**
-
-Removes the specified element from the array, shifting later elements down to fill in the empty space if possible.
-
-```lua
-DataStream.SchemaName.NewArray = {"a", "b", "c"}
-
-DataStream.SchemaName.NewArray:Remove(2)
-DataStream.SchemaName.NewArray:Remove(2)
-
-print(DataStream.SchemaName.NewArray:Read()) --> { "a" }
-```
-
-
-
-## Examples
-
-*Note: These are all for example sake, some of these methods may not be the most efficient solutions depending on your use-case.*
-
-### 1. Increase playtime each second for a player:
-
-```lua
--- Server
-local Players = game:GetService("Players")
-local DataStream = require(ReplicatedStorage.DataStream).Server
-
-local globalGameDataStream = DataStream.GameData
-
-local function SetupPlayer(player : Player)
-    local playerStoredStream = DataStream.Stored[player]
-
-    task.spawn(function()
-        while player.Parent and task.wait(1) do
-            playerStoredStream.PlaytimeSeconds += 1
-            globalGameDataStream.GlobalPlaytime += 1
-        end
-    end)
-end
-
-
 -- Client
+local DataStreamClient = require(Packages.DataStream).Client
 
-local DataStreamClient = require(ReplicatedStorage.DataStream).Client
-
-DataStreamClient.Stored.PlaytimeSeconds:Changed(function(seconds : number)
-    print("Current player seconds:", seconds)
+local gameData = DataStreamClient:WaitForStream("GameData")
+gameData.Phase:Changed(function(new, old)
+    print(old, "->", new)
 end)
 
+local mine = DataStreamClient:WaitForStream("PlayerData", Players.LocalPlayer)
+print(mine.Coins:Get())
 ```
 
-### 2. Adding and removing players to an array
+Streams use DataState's handles: `Get`, `Set` or `=`, `+=`, `Insert`, `Remove`, `Changed`, `ChildAdded`, `ChildRemoved`, `Observe`, `Each` and `Batch`. Everything you read is frozen. See the [DataState README](DataState/README.md).
+
+## Streams
+
+`DataStream:MakeStream(name, initial, options?)`
+`DataStream:MakeKeyedStream(name, key, initial, options?)`
+
+A keyed stream is looked up by name and key, like `DataStream.Health[npc]`. The key can be any value but a table or function, Instances included, and streams share a name with different keys.
+
+| Option | |
+|---|---|
+| `Targets` | Players who receive the stream |
+| `Default` | Also every player in the game and every player who joins |
+
+| Stream method | |
+|---|---|
+| `stream:AddTarget(player)` | Start sending to a player |
+| `stream:RemoveTarget(player)` | Stop sending to a player |
+| `stream:GetTargets()` | The players it's sent to |
+| `stream:HasTarget(player)` | |
+| `stream:GetKey()` | |
+| `stream:Batch(fn)` | Writes inside `fn` apply together: each table is copied once, and nothing applies if `fn` errors |
+| `stream:Destroy()` | Removes it from every player |
+
+Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, or `DataStream:WaitForStream(name, key?)` to wait for one. Indexing an unknown name errors.
+
+- A name's first stream decides whether it's keyed, for the whole session. Making the other kind under that name errors, even after its streams are gone.
+- A player holds at most one stream per name and key. Targeting a player who already holds one errors: remove them from it first.
+- Several streams can share a name and key, like one per team. Looking those up by name errors, so keep their handles.
+- A stream keyed by an Instance is destroyed with it. One keyed by a Player is destroyed after `PlayerRemoving`, so save code there can still read it.
+- Players who leave are removed from every stream.
+- Keys under ServerStorage or ServerScriptService never reach clients, so targeting their streams errors.
+
+### Switching streams
 
 ```lua
--- Server
-local Players = game:GetService("Players")
-local DataStream = require(ReplicatedStorage.DataStream).Server
+local red = DataStream:MakeStream("Team", { Name = "Red", Score = 0 })
+local blue = DataStream:MakeStream("Team", { Name = "Blue", Score = 0 })
+red:AddTarget(player)
 
-local globalGameDataStream = DataStream.GameData
+-- later, together
+red:RemoveTarget(player)
+blue:AddTarget(player)
+```
 
-function AddPlayerToGame(player)
-    globalGameDataStream.PlayersInGame:Insert(player)
-end
+Changes made together (before DataStream's deferred send) reach the client as one update: its `Team` handle now reads Blue's data, `Changed` fires once per value that differs, and `StreamAdded` / `StreamRemoved` don't fire.
 
-function RemovePlayerFromGame(player)
-    local index = table.find(globalGameDataStream.PlayersInGame:Read(), player)
-    if index then
-        globalGameDataStream.PlayersInGame:Remove(index)
+## Client
+
+```lua
+DataStreamClient.GameData                         -- nil until it arrives
+DataStreamClient.PlayerData[Players.LocalPlayer]  -- keyed lookup
+DataStreamClient.Health[model]                    -- by the client's own Instance
+DataStreamClient:WaitForStream("Health", model)
+
+DataStreamClient.StreamAdded:Connect(function(name, key) end)
+DataStreamClient.StreamRemoved:Connect(function(name, key) end)
+```
+
+- Client streams are read-only.
+- Each update from the server applies at once: listeners fire once per update and see all of it.
+- `Observe` runs now and on change, `Each` runs per entry with cleanup when the entry goes:
+
+```lua
+mine.Coins:Observe(function(coins)
+    label.Text = tostring(coins)
+end)
+
+mine.Inventory:Each(function(id, item)
+    local frame = makeItemFrame(item)
+    return function()
+        frame:Destroy()
     end
-end
-
-
--- Client
-
-local DataStreamClient = require(ReplicatedStorage.DataStream).Client
-
-local LocalPlayer = game.Players.LocalPlayer
-local PlayerInGameStream = DataStreamClient.GameData.PlayersInGame
-
-function isLocalPlayerInGame() : boolean
-    return table.find(PlayerInGameStream:Read(), LocalPlayer) ~= nil
-end
+end)
 ```
 
-## Installation
+- An unkeyed handle lasts the session. Listeners carry over when the player is switched to another stream with that name; while they have none it reads an empty table.
+- A stream keyed by an Instance is announced once the Instance replicates.
 
-DataStream is available on the Forest Package Manager:
-**https://forest.dev/p/roblox/stratiz/datastream**
+## Types
+
+Define streams once in a module both sides require:
+
+```lua
+-- ReplicatedStorage/Streams.luau
+local DataStream = require(Packages.DataStream)
+
+export type PlayerData = { Coins : number, Inventory : { string } }
+
+return {
+    PlayerData = DataStream:Define("PlayerData") :: DataStream.Definition<PlayerData>,
+}
+```
+
+```lua
+local data = DataStream:MakeKeyedStream(Streams.PlayerData, player, template, { Targets = { player } })
+data.Coins = "lots" -- type error
+
+local mine = DataStreamClient:WaitForStream(Streams.PlayerData, Players.LocalPlayer)
+mine.Coins:Get() -- number
+```
+
+Needs the new type solver. Plain names stay `any`. Also exported: `Stream<T>`, `ClientStream<T>`, `Options`, `Connection`.
+
+## Instances
+
+Values and keys can be Instances. If one hasn't replicated to a client yet, the client fills it in when it arrives, and again if it streams out and back in.
+
+## Migrating from 2.x
+
+| 2.x | 3.0 |
+|---|---|
+| `MakeGlobalStream(name, schema)` | `MakeStream(name, schema, { Default = true })` |
+| `AddPlayerStreamTemplate(name, schema)` | `MakeKeyedStream(name, player, schema, { Targets = { player } })` per player |
+| `MakeStreamForPlayer(name, player, data)` | Same as above |
+| `RemoveStreamForPlayer(name, player)` | `DataStream[name][player]:Destroy()` |
+| `WaitForSchema(name)` | `WaitForStream(name, key?)` |
+| `:Read()` / `:Write(value)` | `:Get()` / `:Set(value)` |
+| Client `DataStreamClient.Stored` | `DataStreamClient.Stored[Players.LocalPlayer]` |
+| `ChildAdded(fn(key))` | `ChildAdded(fn(key, value))`, and `ChildRemoved(fn(key, oldValue))` |
+
+`integrationTemplates/PlayerDataWithProfileService.luau` shows player data saved with ProfileService.
+
+## Development
+
+Run `forest install` first, then from the repository root:
+
+```
+lune run tests/scenarios.luau
+lune run tests/types/check.luau
+lune run tests/compare.luau
+```
+
+The scenarios run the real server and client against each other on a Roblox stand-in, with a fuzzer. Type tests need `luau-analyze` on PATH or in `LUAU_ANALYZE`.

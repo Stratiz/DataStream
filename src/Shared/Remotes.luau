@@ -1,7 +1,6 @@
 --[[
-    DataStreamRemotes.lua
-    Stratiz
-    Created/Documented on 03/27/2024 @ 12:29:20
+    Remotes.luau
+    Authors: Stratiz
     
     Description:
         Handles remote events
@@ -10,7 +9,7 @@
 
 
 --= Root =--
-local DataStreamRemotes = { }
+local Remotes = { }
 
 --= Roblox Services =--
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -42,7 +41,7 @@ local RemoteCache = {
 
 --= API Functions =--
 
-function DataStreamRemotes:Get(remoteType : "Function" | "Event", name : string)
+function Remotes:Get(remoteType : "Function" | "Event", name : string)
     local internalName = remoteType .. name
     if RemoteCache[remoteType][name] then
         return RemoteCache[remoteType][name]
@@ -72,7 +71,7 @@ function DataStreamRemotes:Get(remoteType : "Function" | "Event", name : string)
     end
 end
 
-function DataStreamRemotes:OnDataUpdateEventAdded(callback : (name : string, event : RemoteEvent) -> ())
+function Remotes:OnDataUpdateEventAdded(callback : (name : string, event : RemoteEvent) -> ())
     if IsServer then
         error("Cannot call OnDataUpdateEventAdded on the server")
     end
@@ -101,4 +100,4 @@ function DataStreamRemotes:OnDataUpdateEventAdded(callback : (name : string, eve
 end
 
 --= Return Module =--
-return DataStreamRemotes
+return Remotes

@@ -182,6 +182,10 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			if key == "Parent" then return state.Parent end
 			if key == "ChildAdded" then return state.ChildAdded end
 			if key == "ChildRemoved" then return state.ChildRemoved end
+			if key == "Destroying" then
+				state.Destroying = state.Destroying or Signal.new()
+				return state.Destroying
+			end
 			local prop = state.Props[key]
 			if prop ~= nil then return prop end
 			for _, child in state.Children do
@@ -245,6 +249,42 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 	function Methods.GetChildren(self)
 		return table.clone(InstanceState[self].Children)
 	end
+	function Methods.IsDescendantOf(self, ancestor)
+		local cursor = InstanceState[self].Parent
+		while cursor do
+			if cursor == ancestor then return true end
+			cursor = InstanceState[cursor].Parent
+		end
+		return false
+	end
+	function Methods.GetFullName(self)
+		local names = {}
+		local cursor = self
+		while cursor and InstanceState[cursor].ClassName ~= "DataModel" do
+			table.insert(names, 1, InstanceState[cursor].Name)
+			cursor = InstanceState[cursor].Parent
+		end
+		return table.concat(names, ".")
+	end
+	function Methods.Destroy(self)
+		local state = InstanceState[self]
+		if state.Destroyed then return end
+		state.Destroyed = true
+		if state.Destroying then state.Destroying:Fire() end
+		for _, child in table.clone(state.Children) do
+			Methods.Destroy(child)
+		end
+		-- Destroyed instances leave CollectionService, and the destroy replicates.
+		local collection = state.World.Game:GetService("CollectionService")
+		for tag in table.clone(state.Tags or {}) do
+			collection:RemoveTag(self, tag)
+		end
+		for _, counterpart in table.clone(Replicas[self] or {}) do
+			Methods.Destroy(counterpart)
+		end
+		Replicas[self] = nil
+		rt.SetParent(self, nil)
+	end
 	function Methods.IsA(self, className)
 		local own = InstanceState[self].ClassName
 		return className == own or className == "Instance"
@@ -257,6 +297,10 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		state.Attributes[name] = value
 		local signal = state.AttributeSignals[name]
 		if signal then signal:Fire() end
+		-- Attribute changes replicate, as on Roblox.
+		for _, counterpart in Replicas[self] or {} do
+			Methods.SetAttribute(counterpart, name, value)
+		end
 	end
 	function Methods.GetAttributeChangedSignal(self, name)
 		local state = InstanceState[self]
@@ -267,10 +311,6 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		end
 		return signal
 	end
-	function Methods.Destroy(self)
-		rt.SetParent(self, nil)
-	end
-
 	local function fakeTypeof(value)
 		if InstanceState[value] then return "Instance" end
 		return typeof(value)
@@ -291,7 +331,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 	rt.Describe = describe
 
 	-- Deep copy with Roblox remote rules (strict). Returns copy, estimated bytes.
-	local function transfer(value, seen)
+	-- With options.RealInstances, a server Instance sent to a client arrives as
+	-- that client's counterpart, or nil if it hasn't replicated there.
+	local function transfer(value, seen, client)
 		local valueType = type(value)
 		if value == nil then return nil, 1 end
 		if valueType == "boolean" then return value, 2 end
@@ -303,6 +345,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			return copy, 3 + buffer.len(value)
 		end
 		if valueType == "userdata" and InstanceState[value] then
+			if options.RealInstances and client and InstanceState[value].World.IsServer then
+				return Replicas[value] and Replicas[value][client], 9
+			end
 			return value, 9
 		end
 		if valueType ~= "table" then
@@ -329,13 +374,13 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			-- empty
 		elseif isArray then
 			for index = 1, length do
-				local child, childBytes = transfer(value[index], seen)
+				local child, childBytes = transfer(value[index], seen, client)
 				copy[index] = child
 				bytes += childBytes
 			end
 		elseif allStrings then
 			for key, child in pairs(value) do
-				local childCopy, childBytes = transfer(child, seen)
+				local childCopy, childBytes = transfer(child, seen, client)
 				copy[key] = childCopy
 				bytes += 2 + #key + childBytes
 			end
@@ -348,10 +393,10 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		return copy, bytes
 	end
 
-	local function transferArgs(packed)
+	local function transferArgs(packed, client)
 		local copy, bytes = { n = packed.n }, 0
 		for index = 1, packed.n do
-			local ok, child, childBytes = pcall(transfer, packed[index])
+			local ok, child, childBytes = pcall(transfer, packed[index], nil, client)
 			if not ok then
 				error(tostring(child) .. "\n      in argument " .. index .. ": " .. describe(packed[index]), 0)
 			end
@@ -368,6 +413,11 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		local source = fs.readFile(path)
 		if options.Patch then
 			source = options.Patch(path, source)
+		end
+		-- Types-only modules (DataState's Types.luau) use type functions, which
+		-- Lune 0.8.9's Luau can't parse. They return {} at runtime anyway.
+		if string.find(source, "\ntype function ", 1, true) then
+			return "return {}"
 		end
 		return source
 	end
@@ -431,6 +481,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		})
 		local replicatedStorage = service("ReplicatedStorage")
 		world.ReplicatedStorage = replicatedStorage
+		world.ServerStorage = service("ServerStorage")
+		service("ServerScriptService")
+		world.Workspace = service("Workspace")
 
 		local players, playersState = service("Players", {
 			PlayerAdded = Signal.new(),
@@ -463,13 +516,23 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 				tags[tag] = tags[tag] or {}
 				if not tags[tag][instance] then
 					tags[tag][instance] = true
+					InstanceState[instance].Tags = InstanceState[instance].Tags or {}
+					InstanceState[instance].Tags[tag] = true
 					tagSignal(added, tag):Fire(instance)
+					-- Tags replicate, as on Roblox.
+					for client, counterpart in Replicas[instance] or {} do
+						client.World.Game:GetService("CollectionService"):AddTag(counterpart, tag)
+					end
 				end
 			end,
 			RemoveTag = function(_, instance, tag)
 				if tags[tag] and tags[tag][instance] then
 					tags[tag][instance] = nil
+					if InstanceState[instance].Tags then InstanceState[instance].Tags[tag] = nil end
 					tagSignal(removed, tag):Fire(instance)
+					for client, counterpart in Replicas[instance] or {} do
+						client.World.Game:GetService("CollectionService"):RemoveTag(counterpart, tag)
+					end
 				end
 			end,
 			HasTag = function(_, instance, tag)
@@ -494,13 +557,21 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		rt.SetParent(packages, replicatedStorage)
 		local dataStream = buildTree(world, packageTemplate)
 		rt.SetParent(dataStream, packages)
-		local nested = newInstance("Folder", "Packages", world)
-		rt.SetParent(nested, dataStream)
-		for name, source in { Signal = SIGNAL_SOURCE, Cleaner = CLEANER_SOURCE } do
-			local module, state = newInstance("ModuleScript", name, world)
-			state.Source = source
-			state.DebugName = "stub:" .. name
-			rt.SetParent(module, nested)
+		-- Installed packages (forest install) come with the source tree. Without
+		-- them, stand-ins for Signal and Cleaner.
+		local hasInstalled = false
+		for _, child in packageTemplate.Children do
+			hasInstalled = hasInstalled or child.Name == "Packages"
+		end
+		if not hasInstalled then
+			local nested = newInstance("Folder", "Packages", world)
+			rt.SetParent(nested, dataStream)
+			for name, source in { Signal = SIGNAL_SOURCE, Cleaner = CLEANER_SOURCE } do
+				local module, state = newInstance("ModuleScript", name, world)
+				state.Source = source
+				state.DebugName = "stub:" .. name
+				rt.SetParent(module, nested)
+			end
 		end
 		world.Package = dataStream
 
@@ -536,13 +607,20 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			local env = {
 				script = module,
 				game = game,
+				workspace = world.Workspace,
 				require = world.Require,
 				task = WrappedTask,
 				typeof = fakeTypeof,
 				warn = world.Warn,
-				print = function(...) end,
+				print = function(...)
+					if options.Print then options.Print(label, ...) end
+				end,
 				Instance = { new = world.NewInstance },
 			}
+			-- options.Globals: extra globals, e.g. stand-ins for Vector3 in a dry run.
+			for name, value in options.Globals or {} do
+				env[name] = value
+			end
 			local chunk = luau.load(state.Source, { debugName = state.DebugName, environment = env })
 			local value = chunk()
 			world.ModuleCache[module] = { Value = value }
@@ -592,6 +670,9 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		end
 		Replicas[serverInstance][client] = counterpart
 		rt.SetParent(counterpart, clientParent)
+		for tag in state.Tags or {} do
+			client.World.Game:GetService("CollectionService"):AddTag(counterpart, tag)
+		end
 
 		for _, child in state.Children do
 			replicateTo(child, client)
@@ -620,7 +701,7 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			if candidate.Player == player then client = candidate end
 		end
 		if not client then return end
-		local args, bytes = transferArgs(packed)
+		local args, bytes = transferArgs(packed, client)
 		client.Stats.EventCalls += 1
 		client.Stats.EventBytes += 9 + bytes
 		table.insert(client.Inbound, { Kind = "event", Remote = serverRemote, Args = args })
@@ -645,7 +726,7 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 				recordError("OnServerInvoke", results[2])
 				results = { true, n = 1 }
 			end
-			local values, bytes = transferArgs(table.pack(table.unpack(results, 2, results.n)))
+			local values, bytes = transferArgs(table.pack(table.unpack(results, 2, results.n)), request.Client)
 			request.Client.Stats.InvokeBytes += 9 + bytes
 			table.insert(request.Client.Inbound, {
 				Kind = "result", Thread = request.Thread, Values = values, Request = request.Args,
@@ -653,11 +734,17 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		end
 	end
 
+	-- client.HoldResults keeps InvokeServer replies back (events still arrive)
+	-- until it's cleared: a reply that lands after later messages.
 	function rt.Deliver()
 		for _, client in table.clone(rt.Clients) do
 			local inbound = client.Inbound
 			client.Inbound = {}
 			for _, message in inbound do
+				if message.Kind == "result" and client.HoldResults then
+					table.insert(client.Inbound, message)
+					continue
+				end
 				if client.Tap then client.Tap(message) end
 				if message.Kind == "event" then
 					local counterpart = Replicas[message.Remote][client]
@@ -735,6 +822,21 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 		client.Gone = true
 		InstanceState[rt.Server.Players].Props.PlayerRemoving:Fire(client.Player)
 		rt.SetParent(client.Player, nil)
+	end
+
+	-- StreamingEnabled: the client's copy of a replicated instance goes away,
+	-- and comes back as a new object.
+	function rt.StreamOut(instance, client)
+		local counterpart = Replicas[instance] and Replicas[instance][client]
+		if not counterpart then return end
+		for _, child in InstanceState[instance].Children do
+			rt.StreamOut(child, client)
+		end
+		Replicas[instance][client] = nil
+		Methods.Destroy(counterpart)
+	end
+	function rt.StreamIn(instance, client)
+		replicateTo(instance, client)
 	end
 
 	-- Shared "replicated" instance (same object in every world), for Instance
