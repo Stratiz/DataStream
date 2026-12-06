@@ -65,6 +65,7 @@ Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, 
 - A stream keyed by an Instance is destroyed with it. One keyed by a Player is destroyed after `PlayerRemoving`, so save code there can still read it.
 - Players who leave are removed from every stream.
 - Keys under ServerStorage or ServerScriptService never reach clients, so targeting their streams errors.
+- Stream data is plain data. A leaf (a table with a metatable, like a class instance, or one marked with `DataState:Leaf`) errors at the write: remotes drop metatables and functions, and changes inside a leaf would never be seen. Keep objects in a local DataState.
 
 ### Switching streams
 
