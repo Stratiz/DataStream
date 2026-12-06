@@ -57,7 +57,7 @@ A keyed stream is looked up by name and key, like `DataStream.Health[npc]`. The 
 | `stream:Batch(fn)` | Writes inside `fn` apply together: each table is copied once, and nothing applies if `fn` errors |
 | `stream:Destroy()` | Removes it from every player |
 
-Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, or `DataStream:WaitForStream(name, key?)` to wait for one. Indexing an unknown name errors.
+Look streams up with `DataStream.GameData` and `DataStream.PlayerData[player]`, or `DataStream:WaitForStream(name, key?)` to wait for one. On the server, indexing an unknown name errors; on the client it's nil until the stream arrives.
 
 - A name's first stream decides whether it's keyed, for the whole session. Making the other kind under that name errors, even after its streams are gone.
 - A player holds at most one stream per name and key. Targeting a player who already holds one errors: remove them from it first.
@@ -88,9 +88,20 @@ DataStreamClient.PlayerData[Players.LocalPlayer]  -- keyed lookup
 DataStreamClient.Health[model]                    -- by the client's own Instance
 DataStreamClient:WaitForStream("Health", model)
 
+-- every Health stream this player has now, and each one it gets later
+DataStreamClient:ObserveStreams("Health", function(model, health)
+    local connection = health.Value:Observe(function(value) end)
+    return function()
+        connection:Disconnect()
+    end
+end)
+
 DataStreamClient.StreamAdded:Connect(function(name, key) end)
 DataStreamClient.StreamRemoved:Connect(function(name, key) end)
 ```
+
+- `ObserveStreams(name, fn)` calls `fn(key, stream)` for every stream with that name the player has, then for each new one. The function it returns runs when that stream goes, or on `Disconnect`. Key is nil for unkeyed streams. Use it rather than `StreamAdded`, which only covers streams announced after you connect: streams the player has on joining are announced while `DataStream` loads.
+- A switch to another stream with the same name and key keeps the stream, so it gets no new call. A key Instance that streams out and back in gets a cleanup and a new call with the new Instance.
 
 - Client streams are read-only.
 - Each update from the server applies at once: listeners fire once per update and see all of it.
