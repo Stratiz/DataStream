@@ -19,11 +19,11 @@
             "version": "1.1.1"
           }
         },
-        "integrity": "cf9112aa6e14c50ab3f929f2b2afbc4d9caaa457f2146364ee64f2086ecb3f78",
+        "integrity": "c41ef066af895048483aa6147c26e5547344f47d34d19d22c22e22d0b67e782d",
         "location": "~",
         "public": true,
         "root": "src/init.luau",
-        "version": "0.2.0"
+        "version": "0.3.0"
       }
     ],
     "stratiz/Signal": [
