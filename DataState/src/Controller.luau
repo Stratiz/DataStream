@@ -30,8 +30,8 @@ local function CheckPath(path : any) : { any }
     return path
 end
 
-local function Adopt(value : any) : any
-    return Node:Adopt(value)
+local function Adopt(value : any, state, path : { any }) : any
+    return Node:Adopt(value, state, path)
 end
 
 --= API Functions =--
@@ -47,7 +47,7 @@ function Controller:Get(path : { any }) : any
 end
 
 function Controller:Set(path : { any }, value : any) : any
-    return self._state:Set(CheckPath(path), Adopt(value))
+    return self._state:Set(CheckPath(path), Adopt(value, self._state, path))
 end
 
 -- controller:Insert(path, value) or controller:Insert(path, position, value)
@@ -55,14 +55,19 @@ function Controller:Insert(path : { any }, ... : any)
     CheckPath(path)
     if select("#", ...) >= 2 then
         local position, value = ...
-        self._state:Insert(path, position, Adopt(value))
+        self._state:Insert(path, position, Adopt(value, self._state, path))
     else
-        self._state:Insert(path, nil, Adopt((...)))
+        self._state:Insert(path, nil, Adopt((...), self._state, path))
     end
 end
 
 function Controller:Remove(path : { any }, position : number?) : any
     return self._state:Remove(CheckPath(path), position)
+end
+
+-- Fires Changed at path and its ancestors without a write (see State:Touch).
+function Controller:Touch(path : { any })
+    self._state:Touch(CheckPath(path))
 end
 
 -- Writes inside fn are applied together; see the README's Batch section.

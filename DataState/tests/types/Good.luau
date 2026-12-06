@@ -109,6 +109,27 @@ ui:Batch(function()
     ui.MenuOpen = true
 end)
 
+-- leaves: objects and Leaf<T> are opaque handles; Touch on writable handles
+local Counter = {}
+Counter.__index = Counter
+function Counter.new() return setmetatable({ Count = 0 }, Counter) end
+function Counter.Increment(self : CounterObject) self.Count += 1 end
+type CounterObject = typeof(Counter.new())
+type Game = { Counter : CounterObject, Cache : DataState.Leaf<{ Hits : number }>, Score : number }
+local game : DataState.State<Game> = DataState.new({ Counter = Counter.new(), Cache = DataState:Leaf({ Hits = 0 }), Score = 0 })
+local counter : CounterObject = game.Counter:Get()
+counter:Increment()
+game.Counter:Touch()
+game.Counter = Counter.new()
+local _hits : number = game.Cache:Get().Hits
+game.Cache = DataState:Leaf({ Hits = 1 })
+game.Counter:Changed(function(new, old)
+    local _n : CounterObject = new
+end)
+game.Score:Touch()
+local _, gameController = DataState.new({}, { AllowLeaves = false })
+gameController:Touch({ "Score" })
+
 -- tables whose fields differ only by name keep their own handles
 type Profile = { Stats : { Level : number }, Inventory : { { Id : number } }, Deep : { A : { X : number }, B : { Y : number } } }
 local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {}, Deep = { A = { X = 1 }, B = { Y = 2 } } })

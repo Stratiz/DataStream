@@ -320,7 +320,7 @@ test("Set, = and the root", function()
     check(deepEqual(ui:Get(), { Z = 1 }), "root write should replace everything")
     expectError(function()
         ui:Set(5)
-    end, "the root must be a table")
+    end, "the root must be a plain table")
     ui.Z = nil
     check(next(ui:Get()) == nil, "nil write should delete the key")
 end)
@@ -775,7 +775,7 @@ test("options are validated", function()
     end, "option 'OnDestroy' must be a function")
     expectError(function()
         DataState.new(5)
-    end, "expects a table")
+    end, "expects a plain table")
 end)
 
 ------------------------------------------------------------------ batches
@@ -993,6 +993,151 @@ test("Each: arrays go by index through Insert, Remove, replace and removal", fun
     check(keys() == "", "after removal: " .. keys())
 end)
 
+------------------------------------------------------------------ leaves
+
+local Counter = {}
+Counter.__index = Counter
+function Counter.new(count)
+    return setmetatable({ Count = count or 0 }, Counter)
+end
+function Counter:Increment()
+    self.Count += 1
+end
+
+test("leaves: objects are stored by reference, unfrozen and opaque", function()
+    local counter = Counter.new()
+    local ui = DataState.new({ Counter = counter, Items = { counter } })
+    check(ui.Counter:Get() == counter, "the object itself should be stored")
+    check(not table.isfrozen(counter), "a leaf should not be frozen")
+    ui.Counter:Get():Increment()
+    check(counter.Count == 1, "methods should work on the stored object")
+    check(ui.Items[1]:Get() == counter, "leaves inside arrays are kept too")
+    expectError(function()
+        return ui.Counter.Count
+    end, "attempt to index a leaf value with 'Count'")
+    expectError(function()
+        ui.Counter.Count = 5
+    end, "DataState.Counter is a leaf")
+    expectError(function()
+        ui.Counter:Insert(1)
+    end, "it's a leaf, not a table")
+
+    local _, controller = DataState.new({}, { ReadOnly = true })
+    local other = Counter.new()
+    controller:Set({ "Other" }, other)
+    check(not table.isfrozen(other), "the controller doesn't freeze leaves either")
+    expectError(function()
+        controller:Set({ "Other", "Count" }, 1)
+    end, "is a leaf")
+
+    -- objects as keys stay the same object
+    local keyed = DataState.new({ ByObject = { [counter] = true } })
+    check(keyed.ByObject:Get()[counter] == true, "a leaf key should be the same object")
+end)
+
+test("leaves: DataState:Leaf marks a plain table, by reference", function()
+    local cache = { Hits = 0 }
+    check(DataState:Leaf(cache) == cache, "Leaf returns the same table")
+    local ui = DataState.new({ Cache = cache })
+    check(ui.Cache:Get() == cache and not table.isfrozen(cache), "a marked table is stored as is")
+    cache.Hits += 1
+    check(ui.Cache:Get().Hits == 1, "mutations are the table's own")
+    expectError(function()
+        DataState:Leaf(5)
+    end, "expects a table")
+    expectError(function()
+        DataState:Leaf(ui)
+    end, "expects a table")
+    expectError(function()
+        DataState.new(DataState:Leaf({}))
+    end, "plain table")
+    expectError(function()
+        ui:Set(Counter.new())
+    end, "the root must be a plain table, got a leaf")
+end)
+
+test("leaves: Changed on replacement, no child events, Each sees no keys", function()
+    local log = {}
+    local first, second = Counter.new(1), Counter.new(2)
+    local ui = DataState.new({ Slot = first })
+    listen(log, ui.Slot, "slot")
+    local keys = {}
+    ui.Slot:Each(function(key)
+        keys[key] = true
+    end)
+    check(next(keys) == nil, "Each sees no keys in a leaf")
+    ui.Slot = first
+    check(#log == 0, "setting the same object is a no-op")
+    ui.Slot = second
+    check(#log == 1 and log[1].Event == "Changed" and log[1].A == second and log[1].B == first,
+        "replacing the object fires Changed once:\n        " .. describeLog(log))
+    ui.Slot = { Plain = true }
+    check(keys.Plain, "a plain table after a leaf has keys again")
+end)
+
+test("Touch: Changed at the node and its ancestors, no OnWrite, once per batch", function()
+    local writes = 0
+    local counter = Counter.new()
+    local ui = DataState.new({ Game = { Counter = counter }, Other = 1 }, {
+        OnWrite = function()
+            writes += 1
+        end,
+    })
+    local log = {}
+    listen(log, ui, "root", { "Changed" })
+    listen(log, ui.Game, "game", { "Changed" })
+    listen(log, ui.Game.Counter, "counter", { "Changed" })
+    listen(log, ui.Other, "other", { "Changed" })
+
+    counter:Increment()
+    ui.Game.Counter:Touch()
+    check(#log == 3, "Touch fires the node and its ancestors:\n        " .. describeLog(log))
+    check(log[1].Label == "root" and log[3].Label == "counter" and log[3].A == counter and log[3].B == counter,
+        "root first, with the current value as new and old")
+    check(writes == 0, "Touch doesn't call OnWrite")
+
+    table.clear(log)
+    ui:Batch(function()
+        ui.Game.Counter:Touch()
+        ui.Game.Counter:Touch()
+        ui.Other = 2
+    end)
+    local counts = {}
+    for _, entry in log do
+        counts[entry.Label] = (counts[entry.Label] or 0) + 1
+    end
+    check(counts.root == 1 and counts.game == 1 and counts.counter == 1 and counts.other == 1,
+        "each listener fires once per batch:\n        " .. describeLog(log))
+
+    local _, controller = DataState.new({ A = Counter.new() }, { ReadOnly = true })
+    controller:Touch({ "A" })
+    local mirror = DataState.new({ A = 1 }, { ReadOnly = true })
+    expectError(function()
+        mirror.A:Touch()
+    end, "read-only")
+end)
+
+test("AllowLeaves = false rejects leaves at the write, nested ones included", function()
+    local ui = DataState.new({ List = {}, Plain = {} }, { Name = "Strict", AllowLeaves = false })
+    expectError(function()
+        ui.Plain = { Deep = { Counter.new() } }
+    end, "DataState(Strict).Plain: can't store a leaf")
+    expectError(function()
+        ui.List:Insert(DataState:Leaf({}))
+    end, "can't store a leaf")
+    expectError(function()
+        ui.Plain = { [Counter.new()] = true }
+    end, "can't store a leaf")
+    check(next(ui.Plain:Get()) == nil, "nothing should be written")
+    expectError(function()
+        DataState.new({ X = Counter.new() }, { AllowLeaves = false })
+    end, "can't store a leaf")
+    local _, controller = DataState.new({}, { AllowLeaves = false })
+    expectError(function()
+        controller:Set({ "X" }, Counter.new())
+    end, "can't store a leaf")
+end)
+
 ------------------------------------------------------------------ fuzzer
 
 -- Applies random operations to a DataState and to a plain mutable model, and
@@ -1017,10 +1162,22 @@ local function NewRandom(seed)
     }
 end
 
+-- Leaves the fuzzer made: objects (a metatable) and DataState:Leaf tables.
+local FuzzLeaves = setmetatable({}, { __mode = "k" })
+
+local function isLeaf(value)
+    return type(value) == "table" and (getmetatable(value) ~= nil or FuzzLeaves[value] == true)
+end
+
+-- A table the model looks into: not a leaf.
+local function isData(value)
+    return type(value) == "table" and not isLeaf(value)
+end
+
 local function modelGet(model, path, length)
     local current = model
     for index = 1, length or #path do
-        if type(current) ~= "table" then
+        if not isData(current) then
             return nil
         end
         current = current[path[index]]
@@ -1028,8 +1185,9 @@ local function modelGet(model, path, length)
     return current
 end
 
+-- Leaves are kept by reference, as DataState keeps them.
 local function copyDeep(value)
-    if type(value) ~= "table" then
+    if not isData(value) then
         return value
     end
     local copy = {}
@@ -1043,7 +1201,7 @@ end
 -- are undefined on tables with holes, where # can differ between two tables
 -- holding the same keys.
 local function isArray(value)
-    if type(value) ~= "table" then
+    if not isData(value) then
         return false
     end
     local length, count = #value, 0
@@ -1056,7 +1214,19 @@ local function isArray(value)
     return count == length
 end
 
+local function newLeaf(random)
+    if random:NextInteger(1, 2) == 1 then
+        return Counter.new(random:NextInteger(0, 3))
+    end
+    local marked = DataState:Leaf({ N = random:NextInteger(0, 3) })
+    FuzzLeaves[marked] = true
+    return marked
+end
+
 local function randomValue(random, depth)
+    if random:NextInteger(1, 12) == 1 then
+        return newLeaf(random)
+    end
     local roll = random:NextInteger(1, 10)
     if roll <= 3 or depth >= 2 then
         return random:NextInteger(0, 3)
@@ -1085,7 +1255,7 @@ end
 local function collectPaths(model, random)
     local paths = { {} }
     local function walk(value, path)
-        if type(value) ~= "table" then
+        if not isData(value) then
             return
         end
         for key, child in value do
@@ -1099,7 +1269,7 @@ local function collectPaths(model, random)
     -- New keys under existing tables.
     local tables = {}
     for _, path in paths do
-        if type(modelGet(model, path)) == "table" then
+        if isData(modelGet(model, path)) then
             table.insert(tables, path)
         end
     end
@@ -1150,7 +1320,7 @@ end
 local function runSeed(seed, steps)
     local random = NewRandom(seed)
     local model = randomValue(random, 0)
-    if type(model) ~= "table" then
+    if not isData(model) then
         model = {}
     end
     local state, controller = DataState.new(copyDeep(model))
@@ -1193,7 +1363,7 @@ local function runSeed(seed, steps)
     local function randomOp(step)
         -- Pick and apply an operation to both.
         local paths = collectPaths(model, random)
-        local roll = random:NextInteger(1, 10)
+        local roll = random:NextInteger(1, 11)
         local op
         local arrays = {}
         for _, path in paths do
@@ -1228,10 +1398,19 @@ local function runSeed(seed, steps)
                     op.NoOp = true
                 end
             end
+        elseif roll == 11 then
+            -- Touch: Changed at the path and its ancestors, nothing written.
+            local path = paths[random:NextInteger(1, #paths)]
+            op = { Kind = "Touch", Path = path }
+            if random:NextInteger(1, 3) == 1 then
+                controller:Touch(path)
+            else
+                handleAt(state, path):Touch()
+            end
         elseif roll == 3 then
             -- A write with nowhere to go.
             local base = paths[random:NextInteger(1, #paths)]
-            if type(modelGet(model, base)) ~= "table" then
+            if not isData(modelGet(model, base)) then
                 local path = table.clone(base)
                 table.insert(path, "a")
                 table.insert(path, "b")
@@ -1248,7 +1427,7 @@ local function runSeed(seed, steps)
             local path = paths[random:NextInteger(1, #paths)]
             if #path == 0 then
                 local value = randomValue(random, 0)
-                if type(value) ~= "table" then
+                if not isData(value) then
                     value = { a = value }
                 end
                 op = { Kind = "Set", Path = path, Value = value }
@@ -1256,7 +1435,7 @@ local function runSeed(seed, steps)
                 model = copyDeep(value)
                 op.OldRef = old
                 state:Set(copyDeep(value))
-            elseif type(modelGet(model, path, #path - 1)) == "table" then
+            elseif isData(modelGet(model, path, #path - 1)) then
                 local parent = modelGet(model, path, #path - 1)
                 local key = path[#path]
                 local old = parent[key]
@@ -1269,6 +1448,10 @@ local function runSeed(seed, steps)
                     node[key] += delta
                 else
                     value = if random:NextInteger(1, 6) == 1 then nil else randomValue(random, #path)
+                    -- The same leaf again: a no-op, like any value.
+                    if isLeaf(old) and random:NextInteger(1, 3) == 1 then
+                        value = old
+                    end
                     local via = random:NextInteger(1, 3)
                     if via == 1 then
                         handleAt(state, { table.unpack(path, 1, #path - 1) })[key] = copyDeep(value)
@@ -1280,7 +1463,7 @@ local function runSeed(seed, steps)
                 end
                 parent[key] = copyDeep(value)
                 op = { Kind = "Set", Path = path, Value = value, OldRef = old }
-                if type(old) ~= "table" and type(value) ~= "table" and old == value then
+                if not isData(old) and not isData(value) and old == value then
                     op.NoOp = true
                 end
             else
@@ -1349,7 +1532,7 @@ local function runSeed(seed, steps)
         end
         local op = ops[#ops]
         for _, read in reads do
-            check(deepEqual(read.Value, read.Copy) and (type(read.Value) ~= "table" or table.isfrozen(read.Value)),
+            check(deepEqual(read.Value, read.Copy) and (not isData(read.Value) or table.isfrozen(read.Value)),
                 string.format("seed %d step %d: a read inside a batch changed or isn't frozen", seed, step))
         end
         if OPTIONS.trace then
@@ -1373,9 +1556,12 @@ local function runSeed(seed, steps)
             -- One dispatch from the values before the batch: a table changed if a
             -- write landed at or under it or it was replaced; anything else if its
             -- value differs. Arrays the batch ran Insert or Remove on get no child events.
-            local changing, arrayOps = {}, {}
+            local changing, arrayOps, touched = {}, {}, {}
             for _, batchOp in ops do
                 local kind = batchOp.Kind
+                if kind == "Touch" then
+                    table.insert(touched, batchOp.Path)
+                end
                 if (kind == "Set" or kind == "Insert" or kind == "Remove") and not batchOp.NoOp then
                     table.insert(changing, batchOp)
                     if kind ~= "Set" then
@@ -1400,6 +1586,13 @@ local function runSeed(seed, steps)
                 else
                     changed = listener.BeforeRef ~= afterRef
                 end
+                local wasTouched = false
+                for _, touchedPath in touched do
+                    wasTouched = wasTouched or isPrefix(path, touchedPath)
+                end
+                if wasTouched and not changed then
+                    expect(listener, "Changed", copyDeep(afterRef), listener.BeforeCopy)
+                end
                 if changed then
                     local afterCopy = copyDeep(afterRef)
                     expect(listener, "Changed", afterCopy, listener.BeforeCopy)
@@ -1408,8 +1601,8 @@ local function runSeed(seed, steps)
                         skipped = skipped or (#arrayPath == #path and isPrefix(arrayPath, path))
                     end
                     if not skipped then
-                        local oldTable = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy else {}
-                        local newTable = if type(afterCopy) == "table" then afterCopy else {}
+                        local oldTable = if isData(listener.BeforeCopy) then listener.BeforeCopy else {}
+                        local newTable = if isData(afterCopy) then afterCopy else {}
                         for key, child in oldTable do
                             if newTable[key] == nil then
                                 expect(listener, "ChildRemoved", key, child)
@@ -1421,6 +1614,12 @@ local function runSeed(seed, steps)
                             end
                         end
                     end
+                end
+            end
+        elseif op.Kind == "Touch" then
+            for _, listener in listeners do
+                if isPrefix(listener.Path, op.Path) then
+                    expect(listener, "Changed", copyDeep(modelGet(model, listener.Path)), listener.BeforeCopy)
                 end
             end
         elseif active and not op.NoOp then
@@ -1446,8 +1645,8 @@ local function runSeed(seed, steps)
                 -- The table holding the written key.
                 if not isArrayOp and #target > 0 and #path == #target - 1 and isPrefix(path, target) then
                     local key = target[#target]
-                    local oldChild = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy[key] else nil
-                    local newChild = if type(afterCopy) == "table" then afterCopy[key] else nil
+                    local oldChild = if isData(listener.BeforeCopy) then listener.BeforeCopy[key] else nil
+                    local newChild = if isData(afterCopy) then afterCopy[key] else nil
                     if oldChild == nil and newChild ~= nil then
                         expect(listener, "ChildAdded", key, newChild)
                     elseif newChild == nil and oldChild ~= nil then
@@ -1458,8 +1657,8 @@ local function runSeed(seed, steps)
                 -- Tables at or under the write: keys that appeared or went away.
                 local diffs = changed and isPrefix(target, path) and not (isArrayOp and #path == #target)
                 if diffs then
-                    local oldTable = if type(listener.BeforeCopy) == "table" then listener.BeforeCopy else {}
-                    local newTable = if type(afterCopy) == "table" then afterCopy else {}
+                    local oldTable = if isData(listener.BeforeCopy) then listener.BeforeCopy else {}
+                    local newTable = if isData(afterCopy) then afterCopy else {}
                     for key, child in oldTable do
                         if newTable[key] == nil then
                             expect(listener, "ChildRemoved", key, child)
@@ -1532,7 +1731,7 @@ local function runSeed(seed, steps)
                 local where = string.format("seed %d step %d: %s", seed, step, pathText(listener.Path))
                 check(deepEqual(listener.Observed.Value, value), where .. " Observe holds " .. show(listener.Observed.Value)
                     .. ", model " .. show(value))
-                local keys = if type(value) == "table" then value else {}
+                local keys = if isData(value) then value else {}
                 for key in keys do
                     check(listener.Live[key], where .. " Each is missing key " .. tostring(key))
                 end

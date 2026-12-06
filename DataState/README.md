@@ -38,6 +38,7 @@ print(ui.Tab:Get()) --> Shop
 | `node:ChildRemoved(fn(key, oldValue))` | Key removed from the table |
 | `node:Observe(fn(value, old))` | Called now, then on every change |
 | `node:Each(fn(key, value))` | Called per key now and per key added later |
+| `node:Touch()` | Fire `Changed` here and above without a write, for a [leaf](#leaves) that changed inside |
 | `state:Batch(fn)` | Root only. Writes inside `fn` apply together |
 | `state:Destroy()` | Root only. Disconnects everything, later use errors |
 
@@ -65,6 +66,7 @@ end)
 | `OnWrite(change)` | Called after each change, before listeners. `change` has `Path`, `Value`, `Op` (`"Set"`, `"Insert"`, `"Remove"`), `Position`, `NewLength` |
 | `OnDestroy()` | Called once when the state is destroyed, after its listeners are disconnected |
 | `RootMethods` | Extra methods on the root handle |
+| `AllowLeaves` | `false` makes storing a [leaf](#leaves) error |
 
 ## Behavior
 
@@ -77,6 +79,27 @@ end)
 - `Insert` and `Remove` need arrays without holes, like `table.insert`.
 - Method names aren't reserved. `node.Get` is a data key until you call it.
 - Call methods with `:`. Store values, not handles: `ui.A = ui.B:Get()`.
+
+## Leaves
+
+A table with a metatable (an object: a class instance, Signal, Janitor) is a leaf: stored by reference, never copied, frozen or looked into, like a number. `DataState:Leaf(t)` makes a plain table one too, and returns `t`.
+
+```lua
+local counter = Counter.new()
+ui.Counter = counter
+ui.Counter:Get() == counter   -- the same object, not frozen
+
+ui.Cache = DataState:Leaf({}) -- a plain table you keep changing yourself
+
+counter:Increment()
+ui.Counter:Touch()            -- tell listeners it changed inside
+```
+
+- `Changed` and `Observe` fire when the leaf is replaced, or on `Touch`. Changes inside it aren't seen.
+- Leaves are opaque: `ui.Counter.Count` and writes through a leaf error, `Each` sees no keys, and there are no child events.
+- `Touch` fires `Changed` on the node and its ancestors with the current value as both new and old. It doesn't call `OnWrite`: no data changed. In a batch it fires once, at the end.
+- With `AllowLeaves = false`, storing a leaf errors at the write.
+- Typed: a type with a metatable, or `DataState.Leaf<T>`, gets an opaque handle.
 
 ## Batches
 

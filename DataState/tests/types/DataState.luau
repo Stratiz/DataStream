@@ -12,7 +12,9 @@ export type Connection = Types.Connection
 export type Controller = Types.Controller
 export type Change = Types.Change
 export type Options = Types.Options
+export type Leaf<T> = Types.Leaf<T>
 
 return {
     new = (nil :: any) :: Types.New,
+    Leaf = (nil :: any) :: <T>(self : unknown, value : T) -> Types.Leaf<T>,
 }
