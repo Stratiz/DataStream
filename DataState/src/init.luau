@@ -33,6 +33,7 @@ export type Connection = Types.Connection
 export type Controller = Types.Controller
 export type Change = Types.Change
 export type Options = Types.Options
+export type Leaf<T> = Types.Leaf<T>
 
 --= Constants =--
 
@@ -42,6 +43,7 @@ local OPTION_TYPES = {
     OnWrite = "function",
     OnDestroy = "function",
     RootMethods = "table",
+    AllowLeaves = "boolean",
 }
 
 --= Internal Functions =--
@@ -82,15 +84,28 @@ end
 
 -- Returns the root handle and the state's controller.
 local function new(initial : {}, options : Options?) : (State<any>, Controller)
-    if type(initial) ~= "table" or Node:IsHandle(initial) then
-        error("DataState.new expects a table as the initial value, got " .. typeof(initial), 2)
+    if type(initial) ~= "table" or Node:IsHandle(initial) or Node:IsLeaf(initial) then
+        error("DataState.new expects a plain table as the initial value, got "
+            .. (if Node:IsLeaf(initial) then "a leaf" else typeof(initial)), 2)
     end
     local checked = CheckOptions(options)
 
-    local root = Node:Ingest(initial)
-    local state = State.new(root, checked.Name, checked.ReadOnly == true, checked.OnWrite, checked.RootMethods or {}, checked.OnDestroy)
+    local state = State.new({}, checked.Name, checked.ReadOnly == true, checked.OnWrite, checked.RootMethods or {},
+        checked.OnDestroy, checked.AllowLeaves ~= false)
+    state.Root = Node:Ingest(initial, state, {})
 
     return Node.new(state) :: any, Controller.new(state) :: any
+end
+
+-- Marks a plain table as a leaf: stored by reference, never copied, frozen or
+-- looked into, like a number. Returns the same table. A table with a metatable
+-- is a leaf already.
+function DataState:Leaf<T>(value : T) : Types.Leaf<T>
+    if type(value) ~= "table" or Node:IsHandle(value) then
+        error("DataState:Leaf expects a table, got " .. typeof(value), 2)
+    end
+    Node:MarkLeaf(value :: any)
+    return value :: any
 end
 
 DataState.new = new :: Types.New

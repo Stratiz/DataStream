@@ -34,6 +34,7 @@ type Batch = {
     Owned : { [any] : boolean },
     Changes : { Change },
     ArrayOps : { { any } },
+    Touched : { { any } },
 }
 
 export type State = typeof(setmetatable(
@@ -44,6 +45,7 @@ export type State = typeof(setmetatable(
         ReadOnly : boolean,
         OnWrite : ((Change) -> ())?,
         OnDestroy : (() -> ())?,
+        AllowLeaves : boolean,
         RootMethods : { [string] : (...any) -> ...any },
         Listeners : Listeners.Listeners,
         Destroyed : boolean,
@@ -73,11 +75,19 @@ local function IsPosition(value : any) : boolean
 end
 
 -- Raw read: inside a batch this can be a table the batch is still writing.
+local function Kind(value : any) : string
+    if value == nil then
+        return "nil"
+    elseif Tree:IsLeaf(value) then
+        return "a leaf"
+    end
+    return "a " .. typeof(value)
+end
+
 local function GetArray(self : State, path : { any }, verb : string) : { any }
     local array = self:Get(path)
-    if type(array) ~= "table" then
-        error(string.format("can't %s %s: it's %s, not a table", verb, self:Describe(path),
-            if array == nil then "nil" else "a " .. typeof(array)), 0)
+    if not Tree:IsData(array) then
+        error(string.format("can't %s %s: it's %s, not a table", verb, self:Describe(path), Kind(array)), 0)
     end
     return array
 end
@@ -122,7 +132,8 @@ function State.new(
     readOnly : boolean,
     onWrite : ((Change) -> ())?,
     rootMethods : { [string] : (...any) -> ...any },
-    onDestroy : (() -> ())?
+    onDestroy : (() -> ())?,
+    allowLeaves : boolean
 ) : State
     return setmetatable({
         Root = root,
@@ -131,6 +142,7 @@ function State.new(
         ReadOnly = readOnly,
         OnWrite = onWrite,
         OnDestroy = onDestroy,
+        AllowLeaves = allowLeaves,
         RootMethods = rootMethods,
         Listeners = Listeners.new(),
         Destroyed = false,
@@ -203,6 +215,7 @@ function State:Batch(fn : () -> ())
         Owned = {},
         Changes = {},
         ArrayOps = {},
+        Touched = {},
     }
     self.OpenBatch = batch
     local thread = coroutine.create(fn)
@@ -222,15 +235,36 @@ function State:Batch(fn : () -> ())
     end
 
     Tree:SealAll(batch.Owned)
-    if #batch.Changes == 0 or self.Destroyed then
+    if self.Destroyed then
         return
     end
-    if self.OnWrite then
-        for _, change in batch.Changes do
-            self.OnWrite(change)
+    if #batch.Changes > 0 then
+        if self.OnWrite then
+            for _, change in batch.Changes do
+                self.OnWrite(change)
+            end
+        end
+        self.Listeners:Dispatch(batch.StartRoot, self.Root, ROOT_PATH, false, batch.ArrayOps)
+    end
+    if #batch.Touched > 0 then
+        local fired = {}
+        for _, path in batch.Touched do
+            self.Listeners:Touch(batch.StartRoot, self.Root, path, fired)
         end
     end
-    self.Listeners:Dispatch(batch.StartRoot, self.Root, ROOT_PATH, false, batch.ArrayOps)
+end
+
+-- Fires Changed at path and its ancestors, with their current values as both
+-- new and old: for leaves, whose insides DataState can't see. No OnWrite, since
+-- no data changed. In a batch it fires once at the end, where the batch didn't.
+function State:Touch(path : { any })
+    self:AssertAlive()
+    local batch = self.OpenBatch
+    if batch then
+        table.insert(batch.Touched, table.clone(path))
+        return
+    end
+    self.Listeners:Touch(self.Root, self.Root, path, nil)
 end
 
 -- value must already be frozen. Writing the current value does nothing.
@@ -240,8 +274,8 @@ function State:Set(path : { any }, value : any) : any
 
     local newRoot, oldValue
     if #path == 0 then
-        if type(value) ~= "table" then
-            error(string.format("can't write %s: the root must be a table, got %s", self:Describe(path), typeof(value)), 0)
+        if not Tree:IsData(value) then
+            error(string.format("can't write %s: the root must be a plain table, got %s", self:Describe(path), Kind(value)), 0)
         end
         newRoot, oldValue = value, oldRoot
     else
@@ -255,7 +289,7 @@ function State:Set(path : { any }, value : any) : any
         if failedDepth then
             local blocker = Tree:GetAt(oldRoot, path, failedDepth)
             error(string.format("can't write %s: %s is %s", self:Describe(path), self:Describe(path, failedDepth),
-                if blocker == nil then "nil" else "a " .. typeof(blocker)), 0)
+                Kind(blocker)), 0)
         end
     end
 

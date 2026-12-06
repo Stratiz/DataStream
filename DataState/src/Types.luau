@@ -30,6 +30,7 @@ export type Options = {
     OnWrite : ((change : Change) -> ())?,
     OnDestroy : (() -> ())?,
     RootMethods : { [string] : (...any) -> ...any }?,
+    AllowLeaves : boolean?,
 }
 
 export type Controller = {
@@ -39,6 +40,7 @@ export type Controller = {
     Insert : (self : Controller, path : { any }, ...any) -> (),
     Remove : (self : Controller, path : { any }, position : number?) -> any,
     Batch : (self : Controller, fn : () -> ()) -> (),
+    Touch : (self : Controller, path : { any }) -> (),
     Destroy : (self : Controller) -> (),
 }
 
@@ -157,6 +159,7 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
         if not readOnly then
             -- Entries under a dynamic key can be deleted by writing nil.
             node:setreadproperty(types.singleton("Set"), method({ if isEntry then types.optional(v) else v }, {}))
+            node:setreadproperty(types.singleton("Touch"), method({}, {}))
         end
         if root then
             node:setreadproperty(types.singleton("Destroy"), method({}, {}))
@@ -166,6 +169,11 @@ type function _Handle(value, connection, readOnlyFlag, rootFlag)
         end
 
         local inner = withoutNil(v)
+
+        -- A table type with a metatable is a leaf (an object, or Leaf<T>): opaque, like a number.
+        if inner and inner:is("table") and inner:metatable() ~= nil then
+            return node
+        end
 
         if inner and inner:is("table") then
             for key, prop in inner:properties() do
@@ -235,6 +243,10 @@ export type Node<T> = _Handle<T, Connection, false, false>
 export type ReadOnlyNode<T> = _Handle<T, Connection, true, false>
 
 export type New = (initial : {}, options : Options?) -> (State<any>, Controller)
+
+-- A plain table marked with DataState:Leaf. The metatable is only in the type:
+-- it makes typed handles treat the value as opaque, as they do objects.
+export type Leaf<T> = setmetatable<T, { __leaf : true }>
 
 --= Return Module =--
 return {}

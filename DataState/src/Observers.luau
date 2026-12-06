@@ -106,7 +106,7 @@ function Observers:Each(state, path : { any }, callback : (any, any) -> any)
 
     -- From the listeners' internal Keys event: one written key, or all of them.
     local function onKeys(new : any, _old : any, key : any)
-        if type(new) ~= "table" then
+        if not Tree:IsData(new) then
             stopAll()
         elseif key ~= nil then
             local value = rawget(new, key)
@@ -130,7 +130,7 @@ function Observers:Each(state, path : { any }, callback : (any, any) -> any)
     local keys = state:Connect(path, "Keys", onKeys)
 
     local current = state:Release(Tree:GetAt(state.Root, path))
-    if type(current) == "table" then
+    if Tree:IsData(current) then
         for key, value in next, current do
             start(key, value)
         end

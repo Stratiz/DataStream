@@ -14,6 +14,7 @@ Listeners.__index = Listeners
 --= Dependencies =--
 
 local Signal = require(script.Parent:WaitForChild("Packages"):WaitForChild("Signal"))
+local Tree = require(script.Parent:WaitForChild("Tree"))
 
 --= Types =--
 
@@ -69,8 +70,9 @@ local function Fire(entry : Entry?, ... : any)
     end
 end
 
+-- Leaves are opaque: nothing under them is a path.
 local function Child(value : any, key : any) : any
-    if type(value) == "table" then
+    if Tree:IsData(value) then
         return rawget(value, key)
     end
     return nil
@@ -86,8 +88,8 @@ local function DiffChildren(node : ListenerNode, oldValue : any, newValue : any,
         return
     end
 
-    local oldTable = if type(oldValue) == "table" then oldValue else nil
-    local newTable = if type(newValue) == "table" then newValue else nil
+    local oldTable = if Tree:IsData(oldValue) then oldValue else nil
+    local newTable = if Tree:IsData(newValue) then newValue else nil
 
     if removedEntry and oldTable then
         for key, child in next, oldTable do
@@ -262,6 +264,32 @@ function Listeners:Dispatch(oldRoot : any, newRoot : any, path : { any }, isArra
         Fire(node.Keys, newValue, oldValue)
     end
     Descend(node, oldValue, newValue, skip)
+end
+
+-- Fires Changed along path, root first, at each listened node whose value kept
+-- its identity from oldRoot to newRoot (a dispatch fired the others). fired
+-- holds nodes already fired in this batch.
+function Listeners:Touch(oldRoot : any, newRoot : any, path : { any }, fired : { [ListenerNode] : boolean }?)
+    local node : ListenerNode = self._root
+    local oldValue, newValue = oldRoot, newRoot
+    for index = 0, #path do
+        if node.Changed and rawequal(oldValue, newValue) and not (fired and fired[node]) then
+            if fired then
+                fired[node] = true
+            end
+            Fire(node.Changed, newValue, oldValue)
+        end
+        if index == #path then
+            return
+        end
+        local key = path[index + 1]
+        local children = node.Children
+        local nextNode = children and children[key]
+        if not nextNode then
+            return
+        end
+        node, oldValue, newValue = nextNode, Child(oldValue, key), Child(newValue, key)
+    end
 end
 
 function Listeners:Destroy()

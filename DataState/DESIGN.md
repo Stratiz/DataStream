@@ -105,6 +105,7 @@ The state is its root handle. Indexing a handle gives the handle for that path
 | `node:ChildRemoved(fn(key, oldValue)) -> Connection` | Fires when a key disappears from this table. |
 | `node:Observe(fn(value, old) -> cleanup?) -> Connection` | Calls now and on every change. A returned function runs before the next call and on disconnect. |
 | `node:Each(fn(key, value) -> cleanup?) -> Connection` | Calls per key now and per key added later; the returned function runs when the key goes or on disconnect. Arrays go by index. |
+| `node:Touch()` | Fires `Changed` at the node and its ancestors with the current value as new and old, without a write and without `OnWrite`. For leaves. (0.3.0) |
 
 ### Root only
 
@@ -112,6 +113,23 @@ The state is its root handle. Indexing a handle gives the handle for that path
 |---|---|
 | `state:Batch(fn)` | Writes inside `fn` apply together (see below). |
 | `state:Destroy()` | Disconnects every listener. Any later use of the state or its handles errors. |
+
+### Leaves (0.3.0)
+
+- A leaf is a table with a metatable, or one marked with `DataState:Leaf(t)`. The
+  mark is a weak-keyed registry, and `Leaf` returns `t` itself, so nothing wraps it.
+  Decided with Stratiz: any metatable, not only `__index`, so weak tables and
+  `__call` objects count too.
+- Leaves are kept by reference: never copied, frozen or looked into, by handles or
+  the controller. Reads stop at them, writes through them error, they fire no
+  child events, and `Each` sees no keys in them.
+- `Touch` announces a change inside one. In a batch it fires at the end, once per
+  listener, only where the batch's own dispatch didn't.
+- `AllowLeaves = false` rejects leaves at the write, before anything changes, with
+  the state and path in the error. DataStream's server streams use it: remotes
+  drop metatables and functions, and changes inside a leaf are never seen.
+- Types: Luau type functions see metatables, so object types and `Leaf<T>` (the
+  type `setmetatable<T, { __leaf : true }>`) get opaque handles.
 
 ### Batches
 
@@ -362,4 +380,4 @@ if DataState needs changes while DataStream 3.0 is being built.
 
 Starts at `0.1.0`. `^0.1.0` only allows `0.1.x`, so each 0.x minor release means
 bumping DataStream's dependency. 0.2.0 adds `OnDestroy`, `Batch`, `Observe` and
-`Each`.
+`Each`; 0.3.0 adds leaves, `DataState:Leaf`, `Touch` and `AllowLeaves`.

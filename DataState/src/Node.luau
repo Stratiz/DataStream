@@ -25,6 +25,7 @@ local METHODS = {
     ChildRemoved = true,
     Observe = true,
     Each = true,
+    Touch = true,
     Insert = true,
     Remove = true,
 }
@@ -88,7 +89,7 @@ local function ValueOf(handle) : any
         return rawget(handle, STATE).Root
     end
     local parentValue = ValueOf(parent)
-    if type(parentValue) == "table" then
+    if Tree:IsData(parentValue) then
         return rawget(parentValue, rawget(handle, KEY))
     end
     return nil
@@ -135,7 +136,11 @@ local function CheckWritable(state)
     end
 end
 
-local function Ingest(value : any) : any
+-- A state that takes no leaves passes itself and the write's path, for the error.
+local function Ingest(value : any, state : any?, path : { any }?) : any
+    if state and not state.AllowLeaves then
+        return Tree:Ingest(value, IsHandle, state, path)
+    end
     return Tree:Ingest(value, IsHandle)
 end
 
@@ -179,10 +184,11 @@ HandleMeta.__index = function(handle, key)
 
     state:AssertAlive()
     local value = ValueOf(handle)
-    local isTable = type(value) == "table"
+    -- Leaves are opaque, like numbers: only methods.
+    local isTable = Tree:IsData(value)
     if not isTable and not IsMethodName(state, isRoot, key) then
-        error(string.format("%s: attempt to index a %s value with '%s'", Describe(handle),
-            if value == nil then "nil" else typeof(value), tostring(key)), 2)
+        error(string.format("%s: attempt to index %s value with '%s'", Describe(handle),
+            if value == nil then "a nil" elseif Tree:IsLeaf(value) then "a leaf" else "a " .. typeof(value), tostring(key)), 2)
     end
     return Child(handle, key, not isTable)
 end
@@ -192,7 +198,7 @@ HandleMeta.__newindex = function(handle, key, value)
     local state, path = Resolve(handle)
     CheckWritable(state)
     table.insert(path, key)
-    state:Set(path, Ingest(value))
+    state:Set(path, Ingest(value, state, path))
 end
 
 HandleMeta.__call = function(handle, self, ...)
@@ -233,20 +239,24 @@ HandleMeta.__call = function(handle, self, ...)
     local _, path = Resolve(target)
     if method == "Set" then
         CheckWritable(state)
-        state:Set(path, Ingest((...)))
+        state:Set(path, Ingest((...), state, path))
         return
     elseif method == "Insert" then
         CheckWritable(state)
         if select("#", ...) >= 2 then
             local position, value = ...
-            state:Insert(path, position, Ingest(value))
+            state:Insert(path, position, Ingest(value, state, path))
         else
-            state:Insert(path, nil, Ingest((...)))
+            state:Insert(path, nil, Ingest((...), state, path))
         end
         return
     elseif method == "Remove" then
         CheckWritable(state)
         return state:Remove(path, (...))
+    elseif method == "Touch" then
+        CheckWritable(state)
+        state:Touch(path)
+        return
     elseif method == "Changed" or method == "ChildAdded" or method == "ChildRemoved"
         or method == "Observe" or method == "Each" then
         local callback = ...
@@ -310,13 +320,25 @@ function Node:IsHandle(value : any) : boolean
 end
 
 -- Deep copy with every table frozen. Errors on handles.
-function Node:Ingest(value : any) : any
-    return Ingest(value)
+function Node:Ingest(value : any, state : any?, path : { any }?) : any
+    return Ingest(value, state, path)
 end
 
--- Freezes value in place. Errors on handles.
-function Node:Adopt(value : any) : any
+-- Freezes value in place, leaves excepted. Errors on handles, and on leaves
+-- when state takes none.
+function Node:Adopt(value : any, state : any?, path : { any }?) : any
+    if state and not state.AllowLeaves then
+        return Tree:Adopt(value, IsHandle, state, path)
+    end
     return Tree:Adopt(value, IsHandle)
+end
+
+function Node:IsLeaf(value : any) : boolean
+    return Tree:IsLeaf(value)
+end
+
+function Node:MarkLeaf(value : { [any] : any })
+    Tree:MarkLeaf(value)
 end
 
 -- For tests: the state and path behind a handle.

@@ -45,6 +45,16 @@ ui:Batch(5) -- BAD: Batch takes a function
 ui.Nested:Batch(function() end) -- BAD: Batch is on the root only
 mirror:Batch(function() end) -- BAD: no Batch on read-only states
 
+local Counter = {}
+Counter.__index = Counter
+function Counter.new() return setmetatable({ Count = 0 }, Counter) end
+type Game = { Counter : typeof(Counter.new()), Cache : DataState.Leaf<{ Hits : number }> }
+local game : DataState.State<Game> = DataState.new({ Counter = Counter.new(), Cache = DataState:Leaf({ Hits = 0 }) })
+local _count = game.Counter.Count -- BAD: an object is opaque, read it with Get
+local _hits = game.Cache.Hits -- BAD: a Leaf is opaque too
+mirror.Coins:Touch() -- BAD: no Touch on read-only states
+DataState.new({}, { AllowLeaves = "no" }) -- BAD: AllowLeaves is a boolean
+
 type Profile = { Stats : { Level : number }, Inventory : { { Id : number } } }
 local profile : DataState.State<Profile> = DataState.new({ Stats = { Level = 1 }, Inventory = {} })
 local _id = profile.Stats.Id -- BAD: Stats has Level, not Inventory's Id
