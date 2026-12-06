@@ -23,6 +23,7 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
+local task = require("@lune/task")
 local Runtime = require("./runtime")
 
 local OPTIONS = {}
@@ -211,6 +212,9 @@ local MUTATIONS = {
 	noepochcheck = { "Client/init.luau",
 		"if mirror.Epoch ~= epoch then",
 		"if false then" },
+	noreplay = { "Client/init.luau",
+		"if mirror:IsMounted() and mirror.Announced then\n            StartObserver(observer, mirror)",
+		"if false then\n            StartObserver(observer, mirror)" },
 	nosnapshotpaths = { "Server/Queue.luau",
 		"local hasPaths = state.PathIds:HasIds()",
 		"local hasPaths = false" },
@@ -1134,6 +1138,124 @@ test("Observe and Each on client streams follow changes, a switch and removal", 
 	rt.Settle()
 	check(members() == "", "after removal: " .. members())
 	check(names[#names] == "nil", "Name should be nil once removed, got " .. names[#names])
+	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
+end)
+
+------------------------------------------------------------------ observing streams
+
+test("ObserveStreams: streams held on join, added, removed, re-keyed, switched, disconnected", function()
+	local rt = newRuntime({ RealInstances = true })
+	local function newModel(name)
+		local model = rt.NewInstance("Model", name, rt.Server)
+		rt.InstanceState[model].RuntimeCreated = true
+		rt.SetParent(model, rt.Server.ReplicatedStorage)
+		return model
+	end
+	local m1, m2 = newModel("M1"), newModel("M2")
+	rt.DataStream:MakeKeyedStream("Health", m1, { Value = 1 }, { Default = true })
+	rt.DataStream:MakeKeyedStream("Health", m2, { Value = 2 }, { Default = true })
+	rt.DataStream:MakeStream("Round", { N = 1 }, { Default = true })
+	rt.Settle()
+
+	-- The player joins with the streams already there; game code connects afterwards.
+	local a = rt.AddClient()
+	rt.Settle()
+	check(a.Ready, "client not ready")
+	local lateAdded = 0
+	a.DataStream.StreamAdded:Connect(function()
+		lateAdded += 1
+	end)
+
+	local calls, cleanups = {}, {}
+	local connection = a.DataStream:ObserveStreams("Health", function(key, stream)
+		table.insert(calls, { Key = key, Value = stream.Value:Get() })
+		return function()
+			table.insert(cleanups, key)
+		end
+	end)
+	local rounds = {}
+	a.DataStream:ObserveStreams("Round", function(key, stream)
+		table.insert(rounds, { Key = key, N = stream.N:Get() })
+	end)
+
+	local clientM1 = a.World.ReplicatedStorage:FindFirstChild("M1")
+	local clientM2 = a.World.ReplicatedStorage:FindFirstChild("M2")
+	check(clientM1 and clientM2 and clientM1 ~= m1, "the client should have its own copies of the models")
+	check(#calls == 2, "expected a call per Health stream held on join, got " .. #calls)
+	local byKey = {}
+	for _, call in calls do
+		byKey[call.Key] = call.Value
+	end
+	check(byKey[clientM1] == 1 and byKey[clientM2] == 2, "calls should carry the client's Instances and working handles")
+	check(#rounds == 1 and rounds[1].Key == nil and rounds[1].N == 1, "an unkeyed stream is one call with key nil")
+	rt.Settle()
+	check(lateAdded == 0, "StreamAdded connected after joining hears nothing, which is why ObserveStreams exists")
+
+	-- A key destroyed: its cleanup, once.
+	m1:Destroy()
+	rt.Settle()
+	check(#cleanups == 1 and cleanups[1] == clientM1, "expected one cleanup for M1, got " .. #cleanups)
+
+	-- A stream added later: one more call.
+	local m3 = newModel("M3")
+	rt.DataStream:MakeKeyedStream("Health", m3, { Value = 3 }, { Default = true })
+	rt.Settle()
+	check(#calls == 3 and calls[3].Value == 3 and calls[3].Key == a.World.ReplicatedStorage:FindFirstChild("M3"),
+		"expected one call for M3")
+
+	-- Streamed out and back in: cleanup for the old Instance, a call with the new one.
+	rt.StreamOut(m2, a)
+	rt.Settle()
+	rt.StreamIn(m2, a)
+	rt.Settle()
+	local returnedM2 = a.World.ReplicatedStorage:FindFirstChild("M2")
+	check(returnedM2 ~= nil and returnedM2 ~= clientM2, "M2 should come back as a new object")
+	check(#cleanups == 2 and cleanups[2] == clientM2, "expected a cleanup for the old M2")
+	check(#calls == 4 and calls[4].Key == returnedM2 and calls[4].Value == 2, "expected a call with the returned M2")
+
+	-- A switch keeps the handle: no cleanup and no new call.
+	local red = rt.DataStream:MakeStream("Team", { Name = "Red" }, { Targets = { a.Player } })
+	local blue = rt.DataStream:MakeStream("Team", { Name = "Blue" })
+	rt.Settle()
+	local teamCalls, teamCleanups = 0, 0
+	a.DataStream:ObserveStreams("Team", function()
+		teamCalls += 1
+		return function()
+			teamCleanups += 1
+		end
+	end)
+	red:RemoveTarget(a.Player)
+	blue:AddTarget(a.Player)
+	rt.Settle()
+	check(teamCalls == 1 and teamCleanups == 0, "a switch is not a new stream: calls " .. teamCalls .. ", cleanups " .. teamCleanups)
+	blue:RemoveTarget(a.Player)
+	rt.Settle()
+	check(teamCleanups == 1, "removal runs the cleanup")
+
+	-- A callback that yields and returns its cleanup after its stream is gone: it runs at once.
+	local m4 = newModel("M4")
+	rt.DataStream:MakeKeyedStream("Mana", m4, { Value = 9 }, { Default = true })
+	rt.Settle()
+	local waiting, lateCleanup = nil, false
+	a.DataStream:ObserveStreams("Mana", function()
+		waiting = coroutine.running()
+		coroutine.yield()
+		return function()
+			lateCleanup = true
+		end
+	end)
+	check(waiting ~= nil, "the Mana callback should have started")
+	m4:Destroy()
+	rt.Settle()
+	task.spawn(waiting)
+	check(lateCleanup, "a cleanup returned after its stream went should run right away")
+
+	-- Disconnect: the remaining cleanups run, and nothing is called after.
+	connection:Disconnect()
+	check(#cleanups == 4, "disconnect should clean up M3 and M2, cleanups " .. #cleanups)
+	rt.DataStream:MakeKeyedStream("Health", newModel("M5"), { Value = 5 }, { Default = true })
+	rt.Settle()
+	check(#calls == 4, "no calls after Disconnect")
 	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
 end)
 

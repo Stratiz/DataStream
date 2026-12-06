@@ -34,5 +34,7 @@ local _c : string = mine.Coins:Get() -- BAD: Get returns number
 mine:Batch(function() end) -- BAD: client streams can't write
 mine.Coins:Observe(function(coins) local _s : string = coins end) -- BAD: Coins is a number
 data:Batch() -- BAD: Batch takes a function
+Client:ObserveStreams(PlayerDataStream, function(_, stream) local _s : string = stream.Coins:Get() end) -- BAD: Coins is a number
+Client:ObserveStreams(PlayerDataStream, function() return 5 end) -- BAD: return a cleanup function or nothing
 
 return nil

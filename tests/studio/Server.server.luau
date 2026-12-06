@@ -227,6 +227,8 @@ local function RunSolo(player : Player)
 
     -- A Default stream made before anyone joined.
     Expect(player, "a Default stream reaches the player", "Round", nil, round:Get())
+    local joined = Probe(player, "ObservedOnJoin")
+    Check("ObserveStreams sees a stream the player had on joining", joined == "calls=1 key=nil", joined)
     for _ = 1, 5 do
         round.Timer -= 1
         task.wait()

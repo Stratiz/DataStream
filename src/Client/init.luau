@@ -10,6 +10,7 @@
         DataStreamClient.GameData.Round:Changed(function(new, old) end)
         DataStreamClient.PlayerData[Players.LocalPlayer].Coins:Get()
         DataStreamClient:WaitForStream("Health", model)
+        DataStreamClient:ObserveStreams("Health", function(model, health) end)
 --]]
 
 --= Root =--
@@ -40,6 +41,8 @@ local ByEpoch = {}
 local KeyedLookups = {}
 local DidFetch = false
 local Cached = {}
+-- [name] = { [observer] = true }, observer = { Callback, Connected, Live = { [mirror] = token } }
+local Observers = {}
 
 --= Public Variables =--
 
@@ -106,21 +109,96 @@ local function MirrorFor(name : string, encodedKey : any)
     return mirror
 end
 
+local function RunCleanup(cleanup : any)
+    if type(cleanup) == "function" then
+        task.spawn(cleanup)
+    end
+end
+
+-- One call per observer and announced mirror. A token tells a call that yielded
+-- whether its stream is still the one it was called for.
+local function StartObserver(observer, mirror)
+    if observer.Live[mirror] ~= nil or not observer.Connected then
+        return
+    end
+    local token = {}
+    observer.Live[mirror] = token
+    task.spawn(function()
+        local cleanup = observer.Callback(mirror.Key, mirror.Handle)
+        if type(cleanup) == "function" then
+            if observer.Connected and observer.Live[mirror] == token then
+                token.Cleanup = cleanup
+            else
+                RunCleanup(cleanup)
+            end
+        end
+    end)
+end
+
+local function StopObserver(observer, mirror)
+    local token = observer.Live[mirror]
+    if token == nil then
+        return
+    end
+    observer.Live[mirror] = nil
+    RunCleanup(token.Cleanup)
+end
+
+local function NotifyAdded(mirror)
+    for observer in table.clone(Observers[mirror.Name] or {}) do
+        StartObserver(observer, mirror)
+    end
+end
+
+local function NotifyRemoved(mirror)
+    for observer in table.clone(Observers[mirror.Name] or {}) do
+        StopObserver(observer, mirror)
+    end
+end
+
+-- Every mirror with this name.
+local function MirrorsNamed(name : string) : { any }
+    local list = {}
+    if Unkeyed[name] then
+        table.insert(list, Unkeyed[name])
+    end
+    local keyed = Keyed[name]
+    if keyed then
+        for _, mirror in keyed.ByValue do
+            table.insert(list, mirror)
+        end
+        for _, mirror in keyed.ByRef do
+            table.insert(list, mirror)
+        end
+    end
+    return list
+end
+
 -- Fires StreamAdded once the key is something client code can hold: Instance
 -- keys wait until the Instance replicates.
 local function Announce(mirror)
     if mirror.RefId and not mirror.KeyListener then
         mirror.KeyListener = InstanceRefs:OnResolved(mirror.RefId, function(instance)
+            if mirror:IsMounted() and mirror.Announced and instance ~= mirror.Key then
+                -- Streamed out and back in as a new Instance: observers hold the
+                -- key, so they get a cleanup and a call with the new one.
+                NotifyRemoved(mirror)
+                mirror.Key = instance
+                NotifyAdded(mirror)
+                return
+            end
             mirror.Key = instance
             if mirror:IsMounted() and not mirror.Announced then
                 mirror.Announced = true
                 DataStreamClient.StreamAdded:Fire(mirror.Name, instance)
+                NotifyAdded(mirror)
             end
         end)
     end
     if not mirror.Announced and (not mirror.RefId or mirror.Key ~= nil) then
         mirror.Announced = true
         DataStreamClient.StreamAdded:Fire(mirror.Name, mirror.Key)
+        NotifyAdded(mirror)
     end
 end
 
@@ -142,6 +220,10 @@ local function Unsubscribe(epoch : number)
     ByEpoch[epoch] = nil
 
     local key = mirror.Key
+    -- Before the handle goes, so cleanups can still read the last value.
+    if mirror.Announced then
+        NotifyRemoved(mirror)
+    end
     if mirror.IsKeyed then
         local keyed = Keyed[mirror.Name]
         if mirror.RefId then
@@ -253,6 +335,39 @@ function DataStreamClient:WaitForStream(nameOrDefinition : any, key : any?)
         end
         task.wait()
     end
+end
+
+-- callback(key, stream) runs now for every stream with this name this player
+-- has, then for each one it gets later; key is nil for unkeyed streams. A
+-- function it returns runs when that stream goes, or on Disconnect. Unlike
+-- StreamAdded, it includes streams that arrived before you connected.
+function DataStreamClient:ObserveStreams(nameOrDefinition : any, callback : (any, any) -> any)
+    local name = NameOf(nameOrDefinition)
+    if type(callback) ~= "function" then
+        error("ObserveStreams expects a function, got " .. typeof(callback), 2)
+    end
+
+    local observer = { Callback = callback, Connected = true, Live = {} }
+    local observers = Observers[name]
+    if not observers then
+        observers = {}
+        Observers[name] = observers
+    end
+    observers[observer] = true
+
+    for _, mirror in MirrorsNamed(name) do
+        if mirror:IsMounted() and mirror.Announced then
+            StartObserver(observer, mirror)
+        end
+    end
+
+    return Signal.connection(function()
+        observer.Connected = false
+        observers[observer] = nil
+        for mirror in table.clone(observer.Live) do
+            StopObserver(observer, mirror)
+        end
+    end)
 end
 
 --= Initializers =--

@@ -39,6 +39,8 @@ local Consistency = nil
 local BoardCalls = 0
 local Observed = nil
 local Switch = nil
+-- Keys ObserveStreams gave for Round, which the player has before this script connects.
+local JoinedRounds = {}
 local Probes = {}
 
 --= Internal Functions =--
@@ -101,6 +103,10 @@ local function Count(map, name : string) : number
 end
 
 --= Probes =--
+
+function Probes.ObservedOnJoin() : string
+    return string.format("calls=%d key=%s", #JoinedRounds, tostring(JoinedRounds[1]))
+end
 
 function Probes.Counts(request) : string
     return string.format("added=%d removed=%d", Count(Added, request.Arg), Count(Removed, request.Arg))
@@ -221,6 +227,11 @@ do
     end)
     DataStreamClient.StreamRemoved:Connect(function(name)
         Removed[name] = Count(Removed, name) + 1
+    end)
+
+    -- Like game code that connects after require returns.
+    DataStreamClient:ObserveStreams("Round", function(key)
+        table.insert(JoinedRounds, tostring(key))
     end)
 
     Control.OnClientEvent:Connect(function(id : number, kind : string, request)

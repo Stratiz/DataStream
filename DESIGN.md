@@ -122,6 +122,11 @@ DataStreamClient.StreamAdded:Connect(function(name, key) end)
 DataStreamClient.StreamRemoved:Connect(function(name, key) end)
 ```
 
+`DataStreamClient:ObserveStreams(name, fn(key, stream) -> cleanup?)` (3.1.0) calls
+back for every stream with that name the player has, then for each new one, and
+runs the cleanup when the stream goes. `StreamAdded` alone can't do this: streams
+held on join are announced while the module loads, before game code can connect.
+
 Client streams are read-only DataState states: `Get`, `Changed`, `ChildAdded`,
 `ChildRemoved`. Writing errors.
 

@@ -70,6 +70,9 @@ export type Server = {
 
 export type Client = {
     WaitForStream : <T>(self : unknown, nameOrDefinition : Definition<T> | string, key : any?) -> ClientStream<T>,
+    -- callback(key, stream) may return a cleanup function, or nothing.
+    ObserveStreams : <T>(self : unknown, nameOrDefinition : Definition<T> | string,
+        callback : (key : any, stream : ClientStream<T>) -> ...(() -> ())) -> Connection,
     StreamAdded : StreamSignal,
     StreamRemoved : StreamSignal,
     -- DataStreamClient.Name, DataStreamClient.Name[key]

@@ -94,6 +94,16 @@ local untyped = Client:WaitForStream("Loose")
 local _anything = untyped.Whatever:Get()
 local _clientByName = Client.GameData
 
+local _observing = Client:ObserveStreams(Streams.Health, function(model, stream)
+    local _hp : number = stream.Value:Get()
+    local _model = model
+    return function() end
+end)
+Client:ObserveStreams("Loose", function(_, stream)
+    local _anything = stream.Whatever:Get()
+end)
+_observing:Disconnect()
+
 Client.StreamAdded:Connect(function(name, key)
     local _name : string = name
     local _k = key
