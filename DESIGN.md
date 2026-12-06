@@ -23,6 +23,7 @@ on its own.
 | Stream cleanup hook | DataState 0.2.0 `OnDestroy` (built on branch feat/datastate-ondestroy) |
 | Instance keys that can't replicate | The server errors when a stream keyed by one (in ServerStorage or ServerScriptService) targets a player. Unparented keys are allowed, since they're usually parented right after. Keys still streaming in wait on the client, warning after 30 s |
 | Keyed or unkeyed | `MakeKeyedStream(name, key, initial, options)`, not a `Key` option. A name's first stream fixes its shape for the session |
+| Leaves (objects) in streams | Error at the write (DataState `AllowLeaves = false`, 3.2.0): remotes drop metatables and functions, and changes inside a leaf are never seen |
 | Client handles across resubscribes | Unkeyed handles and their listeners carry over. A same frame switch is one change |
 
 ---

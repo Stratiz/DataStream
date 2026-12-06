@@ -69,6 +69,8 @@ function Stream.new(name : string, key : any, initial : { [any] : any })
 
     self._handle = DataState.new(initial, {
         Name = if key == nil then name else string.format("%s[%s]", name, tostring(key)),
+        -- Remotes drop metatables and functions, and changes inside a leaf are never seen.
+        AllowLeaves = false,
         OnWrite = function(change)
             Queue:Write(self, change)
         end,

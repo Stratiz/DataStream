@@ -1259,6 +1259,30 @@ test("ObserveStreams: streams held on join, added, removed, re-keyed, switched, 
 	check(#rt.Errors == 0, "errors: " .. tostring(rt.Errors[1]))
 end)
 
+test("streams take plain data: a leaf errors at the write and nothing is sent", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local Counter = {}
+	Counter.__index = Counter
+	local stream = rt.DataStream:MakeStream("Shelf", { Items = {} }, { Default = true })
+	rt.Settle()
+	local calls = a.Stats.EventCalls
+	expectError(function()
+		stream.Items.Thing = setmetatable({ Count = 1 }, Counter)
+	end, "DataState(Shelf).Items.Thing: can't store a leaf")
+	expectError(function()
+		stream.Items:Set({ Nested = { setmetatable({}, Counter) } })
+	end, "can't store a leaf")
+	expectError(function()
+		rt.DataStream:MakeStream("Bad", { Thing = setmetatable({}, Counter) })
+	end, "can't store a leaf")
+	rt.Settle()
+	check(next(stream.Items:Get()) == nil, "nothing should be written")
+	check(a.Stats.EventCalls == calls, "nothing should be sent")
+	verify(rt, { { Name = "Shelf" } })
+end)
+
 ------------------------------------------------------------------ fuzz
 
 local KEYS = { "a", "b", "c", 1, 2, 3, 101, 102 }
