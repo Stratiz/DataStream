@@ -218,6 +218,12 @@ local MUTATIONS = {
 	nosnapshotpaths = { "Server/Queue.luau",
 		"local hasPaths = state.PathIds:HasIds()",
 		"local hasPaths = false" },
+	noheartbeat = { "Server/Queue.luau",
+		"    if FlushOverdue then",
+		"    if false then" },
+	noresend = { "Server/Queue.luau",
+		"StateOf(stream).Resend = true",
+		"" },
 	nobatchapply = { "Client/Apply.luau",
 		"mirror.Controller:Batch(function()",
 		";(function(fn) fn() end)(function()" },
@@ -1281,6 +1287,91 @@ test("streams take plain data: a leaf errors at the write and nothing is sent", 
 	check(next(stream.Items:Get()) == nil, "nothing should be written")
 	check(a.Stats.EventCalls == calls, "nothing should be sent")
 	verify(rt, { { Name = "Shelf" } })
+end)
+
+test("a flush Roblox drops goes out a frame later, and later writes keep going out", function()
+	local rt = newRuntime()
+	local a = rt.AddClient()
+	rt.Settle()
+	local game = rt.DataStream:MakeStream("Game", { Round = 1 }, { Default = true })
+	rt.Settle()
+
+	rt.DropDefers = true
+	game.Round = 2
+	local late = rt.DataStream:MakeStream("Late", { Open = true }, { Targets = { a.Player } })
+	rt.DropDefers = false
+	rt.Settle()
+	verify(rt, { { Name = "Game" }, { Name = "Late" } }, "dropped")
+	check(a.DataStream.Game.Round:Get() == 2, "the write should reach the client")
+
+	game.Round = 3
+	late.Open = false
+	rt.Settle()
+	verify(rt, { { Name = "Game" }, { Name = "Late" } }, "after")
+
+	-- Nothing dropped: one update per frame, no extra flush.
+	local calls = a.Stats.EventCalls
+	for round = 4, 13 do
+		game.Round = round
+		rt.Frame()
+	end
+	rt.Settle()
+	check(a.Stats.EventCalls - calls == 10, "expected 10 updates, got " .. (a.Stats.EventCalls - calls))
+end)
+
+test("a stream that can't be sent costs the others nothing, and goes out whole with its next write", function()
+	local rt = newRuntime({
+		Patch = function(path, source)
+			if path:match("Server/Transport%.luau$") then
+				local patched, count = source:gsub("local function walk%b()\n",
+					"%0        if targetValue == \"unsendable\" then error(\"unsendable value\") end\n")
+				assert(count == 1, "walk not found")
+				return patched
+			end
+			return source
+		end,
+	})
+	local a, b = rt.AddClient(), rt.AddClient()
+	rt.Settle()
+	local first = rt.DataStream:MakeStream("First", { N = 0 }, { Default = true })
+	local broken = rt.DataStream:MakeStream("Broken", { Slot = { N = 0 }, Other = 0 }, { Default = true })
+	local last = rt.DataStream:MakeStream("Last", { N = 0 }, { Default = true })
+	rt.Settle()
+	local changes = {}
+	a.DataStream.Broken.Slot.N:Changed(function(new)
+		table.insert(changes, new)
+	end)
+
+	first.N = 1
+	broken.Slot.N = 1
+	broken.Other = "unsendable"
+	broken.Slot.Late = true
+	last.N = 1
+	rt.Frame()
+	check(#rt.Errors == 1 and rt.Errors[1]:find("Broken", 1, true) and rt.Errors[1]:find("unsendable value", 1, true),
+		"expected one error that names the stream, got " .. #rt.Errors .. ": " .. tostring(rt.Errors[1]))
+	-- Joining and being added now, with the bad value still in the stream.
+	local late = rt.AddClient()
+	rt.Settle()
+	check(late.Ready, "a joining player should still load")
+	local held = rt.DataStream:MakeStream("Held", { Bad = "unsendable" }, { Targets = { b.Player } })
+	last.N = 2
+	rt.Settle()
+	check(#rt.Errors == 3, "expected an error each for the join and the new target, got " .. #rt.Errors)
+	table.clear(rt.Errors)
+	verify(rt, { { Name = "First" }, { Name = "Last" } }, "others")
+	held.Bad = nil
+
+	-- The failed update defined path ids no client heard of.
+	broken.Other = 1
+	broken.Slot.Late = false
+	rt.Settle()
+	broken.Slot.Late = nil
+	broken.Slot.N = 2
+	rt.Settle()
+	verify(rt, { { Name = "First" }, { Name = "Broken" }, { Name = "Last" }, { Name = "Held" } }, "after")
+	check(#changes == 2 and changes[1] == 1 and changes[2] == 2, "the client should see N go to 1, then 2")
+	check(b.DataStream.Broken.Other:Get() == 1, "every client should have it")
 end)
 
 ------------------------------------------------------------------ fuzz

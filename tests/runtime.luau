@@ -118,7 +118,14 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 
 	local WrappedTask = {
 		spawn = function(fn, ...) return task.spawn(guard(fn), ...) end,
-		defer = function(fn, ...) return task.defer(guard(fn), ...) end,
+		-- rt.DropDefers: what Roblox does with a defer 80 deep, it reports an
+		-- error in the output, the caller sees nothing and fn never runs.
+		defer = function(fn, ...)
+			if rt.DropDefers then
+				return coroutine.create(guard(fn))
+			end
+			return task.defer(guard(fn), ...)
+		end,
 		delay = function(seconds, fn, ...) return task.delay(seconds, guard(fn), ...) end,
 		wait = task.wait,
 		cancel = task.cancel,
@@ -475,9 +482,11 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 			return instance, state
 		end
 
+		world.Heartbeat = Signal.new()
 		service("RunService", {
 			IsServer = function() return isServer end,
 			IsClient = function() return not isServer end,
+			Heartbeat = world.Heartbeat,
 		})
 		local replicatedStorage = service("ReplicatedStorage")
 		world.ReplicatedStorage = replicatedStorage
@@ -760,6 +769,7 @@ function Runtime.new(srcRoot : string, options : {[string] : any}?)
 	-- the server's deferred flush runs (a snapshot taken between a write and
 	-- its flush).
 	function rt.Frame(invokesFirst)
+		rt.Server.Heartbeat:Fire(1 / 60)
 		if invokesFirst then rt.ProcessServerInbound() end
 		task.wait()
 		rt.ProcessServerInbound()

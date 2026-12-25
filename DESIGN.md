@@ -176,6 +176,9 @@ What changes:
   only that stream's queue.
 - **Sending.** Each flush encodes one batch per stream and fires it to each target
   that has fetched. When the targets are every player, one `FireAllClients`.
+  Roblox drops a `task.defer` 80 deep, so a flush still waiting a frame later runs
+  from `Heartbeat`. An error with one stream's data is reported without stopping the
+  others, and that stream's next update goes out as a snapshot.
 - **Applying.** The client applies each batch inside one DataState batch (0.2.0), so
   listeners fire once per batch and see all of it.
 - **Target changes** are held until the frame's flush and sent ahead of that frame's

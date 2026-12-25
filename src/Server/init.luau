@@ -204,13 +204,17 @@ do
             -- { [name] = { snapshot, ... } }, so each name is sent once.
             local reply = {}
             for _, stream in Registry:HeldBy(player) do
+                local snapshot = Queue:TrySnapshot(stream)
+                if not snapshot then
+                    continue
+                end
                 local name = stream:GetName()
                 local group = reply[name]
                 if not group then
                     group = {}
                     reply[name] = group
                 end
-                table.insert(group, Queue:Snapshot(stream))
+                table.insert(group, snapshot)
             end
             return reply
         end
