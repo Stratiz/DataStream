@@ -13,6 +13,7 @@ local Queue = {}
 --= Roblox Services =--
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 
 --= Dependencies =--
 
@@ -29,7 +30,7 @@ local NO_KEY = newproxy(false)
 
 -- Players who have fetched (called GetData). Nothing is sent to anyone else.
 local Enabled = {}
--- [stream] = { Seq, PathIds, Pending, Index }
+-- [stream] = { Seq, PathIds, Pending, Index, Resend }
 local Replication = {}
 -- Streams with pending writes, in order of their first write this frame.
 local Dirty = {}
@@ -38,6 +39,8 @@ local DirtySet = {}
 local Control = {}
 local ControlOrder = {}
 local FlushScheduled = false
+-- No flush has run since the last Heartbeat saw one scheduled.
+local FlushOverdue = false
 
 --= Internal Functions =--
 
@@ -55,6 +58,7 @@ local function StateOf(stream)
             PathIds = PathIds.new(),
             Pending = {},
             Index = NewIndexNode(),
+            Resend = false,
         }
         Replication[stream] = state
     end
@@ -199,6 +203,13 @@ local function Receivers(stream) : ({ Player }, boolean)
     return receivers, everyone
 end
 
+-- An error with one stream's data can't stop the others. What its clients hold is
+-- unknown from here, so its next write sends them all of it.
+local function ReportUnsent(stream, err : any)
+    StateOf(stream).Resend = true
+    task.spawn(error, string.format("[DataStream] couldn't send stream %s: %s", stream:GetName(), tostring(err)), 0)
+end
+
 local function SendTargetChanges()
     local control, order = Control, ControlOrder
     Control, ControlOrder = {}, {}
@@ -232,10 +243,39 @@ local function SendTargetChanges()
 
         for _, slot in slotOrder do
             if slot.After then
-                slot.After:GetRemote():FireClient(player, Queue:Snapshot(slot.After))
+                local snapshot = Queue:TrySnapshot(slot.After)
+                if snapshot then
+                    slot.After:GetRemote():FireClient(player, snapshot)
+                end
             elseif slot.Before then
                 slot.Before:GetRemote():FireClient(player, slot.Before:GetEpoch())
             end
+        end
+    end
+end
+
+local function SendBatch(stream, state, entries)
+    local receivers, everyone = Receivers(stream)
+    if not everyone and #receivers == 0 then
+        return
+    end
+
+    local remote = stream:GetRemote()
+    if state.Resend then
+        local snapshot = Queue:Snapshot(stream)
+        state.Resend = false
+        for _, player in receivers do
+            remote:FireClient(player, snapshot)
+        end
+        return
+    end
+
+    local header, items = EncodeBatch(stream:GetEpoch(), state.PathIds, entries)
+    if everyone then
+        remote:FireAllClients(header, items)
+    else
+        for _, player in receivers do
+            remote:FireClient(player, header, items)
         end
     end
 end
@@ -256,25 +296,16 @@ local function SendBatches()
             continue
         end
 
-        local receivers, everyone = Receivers(stream)
-        if not everyone and #receivers == 0 then
-            continue
-        end
-
-        local header, items = EncodeBatch(stream:GetEpoch(), state.PathIds, entries)
-        local remote = stream:GetRemote()
-        if everyone then
-            remote:FireAllClients(header, items)
-        else
-            for _, player in receivers do
-                remote:FireClient(player, header, items)
-            end
+        local ok, err = pcall(SendBatch, stream, state, entries)
+        if not ok then
+            ReportUnsent(stream, err)
         end
     end
 end
 
 local function Flush()
     FlushScheduled = false
+    FlushOverdue = false
     -- Target changes go first, so a new target's snapshot precedes the batch.
     SendTargetChanges()
     SendBatches()
@@ -434,10 +465,32 @@ function Queue:Snapshot(stream) : { any }
     return packed
 end
 
+-- A snapshot, or nil after reporting why there is none.
+function Queue:TrySnapshot(stream) : { any }?
+    local ok, result = pcall(Queue.Snapshot, Queue, stream)
+    if not ok then
+        ReportUnsent(stream, result)
+        return nil
+    end
+    return result
+end
+
 -- Drops a destroyed stream's replication state.
 function Queue:Forget(stream)
     Replication[stream] = nil
 end
+
+--= Initializers =--
+
+-- Roblox drops a task.defer 80 deep and the caller can't tell, so a flush that is
+-- still waiting a whole frame later runs here.
+RunService.Heartbeat:Connect(function()
+    if FlushOverdue then
+        Flush()
+    elseif FlushScheduled then
+        FlushOverdue = true
+    end
+end)
 
 --= Return Module =--
 return Queue
